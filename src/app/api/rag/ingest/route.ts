@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDefaultRAGService, RAGService } from '@/lib/rag/service';
+import { getDefaultRAGService } from '@/lib/rag/service';
+import { auth } from '@/lib/auth';
 import { z } from 'zod';
 
 const IngestSchema = z.object({
@@ -19,9 +20,12 @@ const IngestSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await auth();
+    const userId = session?.user?.id || session?.user?.email || 'anonymous';
+
     const body = await request.json();
     const parsed = IngestSchema.safeParse(body);
-    
+
     if (!parsed.success) {
       return NextResponse.json(
         { success: false, error: 'Invalid request', details: parsed.error.issues },
@@ -29,14 +33,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const ragService = getDefaultRAGService(parsed.data.config);
+    const config = { ...parsed.data.config, userId };
+    const ragService = getDefaultRAGService(config);
     const result = await ragService.ingest({
       content: parsed.data.content,
       metadata: parsed.data.metadata,
       sourceType: parsed.data.sourceType,
       documentId: parsed.data.documentId,
     });
-    
+
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
     console.error('Ingest error:', error);

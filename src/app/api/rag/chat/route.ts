@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDefaultRAGService } from '@/lib/rag/service';
+import { auth } from '@/lib/auth';
 import { z } from 'zod';
 
 const ChatSchema = z.object({
@@ -26,9 +27,12 @@ const ChatSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await auth();
+    const userId = session?.user?.id || session?.user?.email || 'anonymous';
+
     const body = await request.json();
     const parsed = ChatSchema.safeParse(body);
-    
+
     if (!parsed.success) {
       return NextResponse.json(
         { success: false, error: 'Invalid request', details: parsed.error.issues },
@@ -36,8 +40,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const ragService = getDefaultRAGService(parsed.data.config);
-    
+    const config = { ...parsed.data.config, userId };
+    const ragService = getDefaultRAGService(config);
+
     if (parsed.data.stream) {
       // Return streaming response
       const encoder = new TextEncoder();
@@ -62,7 +67,7 @@ export async function POST(request: NextRequest) {
           }
         },
       });
-      
+
       return new Response(stream, {
         headers: {
           'Content-Type': 'text/event-stream',
@@ -79,7 +84,7 @@ export async function POST(request: NextRequest) {
         filter: parsed.data.filter,
         systemPrompt: parsed.data.systemPrompt,
       });
-      
+
       return NextResponse.json({ success: true, data: { content: response } });
     }
   } catch (error) {

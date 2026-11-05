@@ -1,44 +1,48 @@
-'use client';
+'use client'
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react'
 
 interface Message {
-  role: 'user' | 'assistant';
-  content: string;
+  role: 'user' | 'assistant'
+  content: string
 }
 
 interface Source {
-  content: string;
-  metadata: Record<string, unknown>;
-  score: number;
+  content: string
+  metadata: Record<string, unknown>
+  score: number
 }
 
-export function ChatInterface() {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [sources, setSources] = useState<Source[]>([]);
-  const [showSources, setShowSources] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+interface ChatInterfaceProps {
+  userId?: string
+}
+
+export function ChatInterface({ userId }: ChatInterfaceProps) {
+  const [messages, setMessages] = useState<Message[]>([])
+  const [input, setInput] = useState('')
+  const [isLoading, setIsLoading] = useState(false)
+  const [sources, setSources] = useState<Source[]>([])
+  const [showSources, setShowSources] = useState(false)
+  const messagesEndRef = useRef<HTMLDivElement>(null)
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    scrollToBottom()
+  }, [messages])
 
   const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    e.preventDefault()
+    if (!input.trim() || isLoading) return
 
-    const userMessage = input;
-    setInput('');
-    setIsLoading(true);
+    const userMessage = input
+    setInput('')
+    setIsLoading(true)
 
     // Add user message
-    setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
+    setMessages(prev => [...prev, { role: 'user', content: userMessage }])
 
     try {
       const response = await fetch('/api/rag/chat', {
@@ -49,21 +53,21 @@ export function ChatInterface() {
           conversationHistory: messages.map(m => ({ role: m.role, content: m.content })),
           stream: false,
         }),
-      });
+      })
 
-      const data = await response.json();
-      
+      const data = await response.json()
+
       if (data.success) {
-        setMessages(prev => [...prev, { role: 'assistant', content: data.data.content }]);
+        setMessages(prev => [...prev, { role: 'assistant', content: data.data.content }])
       } else {
-        setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${data.error}` }]);
+        setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${data.error}` }])
       }
     } catch (error) {
-      setMessages(prev => [...prev, { role: 'assistant', content: 'Failed to get response. Please try again.' }]);
+      setMessages(prev => [...prev, { role: 'assistant', content: 'Failed to get response. Please try again.' }])
     } finally {
-      setIsLoading(false);
+      setIsLoading(false)
     }
-  };
+  }
 
   return (
     <div className="flex flex-col h-[600px] bg-white rounded-lg shadow-lg border border-gray-200 overflow-hidden">
@@ -128,7 +132,7 @@ export function ChatInterface() {
           <input
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={e => setInput(e.target.value)}
             placeholder="Ask a question..."
             className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             disabled={isLoading}
@@ -143,5 +147,5 @@ export function ChatInterface() {
         </div>
       </form>
     </div>
-  );
+  )
 }
