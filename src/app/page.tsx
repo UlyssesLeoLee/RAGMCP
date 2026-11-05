@@ -57,26 +57,36 @@ export default function Home() {
         ) : (
           <>
             <div className="mb-6 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                {session.user?.image && (
-                  <img
-                    src={session.user.image}
-                    alt={session.user.name || 'User'}
-                    className="w-10 h-10 rounded-full"
-                  />
-                )}
-                <div>
-                  <p className="font-medium text-gray-900">{session.user?.name}</p>
-                  <p className="text-sm text-gray-500">{session.user?.email}</p>
-                </div>
-              </div>
-              <button
-                onClick={() => signOut({ callbackUrl: '/' })}
-                className="px-4 py-2 text-sm text-gray-600 hover:text-gray-900"
-              >
-                Sign out
-              </button>
-            </div>
+                          <div className="flex items-center gap-3">
+                            {session.user?.image && (
+                              <img
+                                src={session.user.image}
+                                alt={session.user.name || 'User'}
+                                className="w-10 h-10 rounded-full"
+                              />
+                            )}
+                            <div>
+                              <p className="font-medium text-gray-900">{session.user?.name}</p>
+                              <p className="text-sm text-gray-500">{session.user?.email}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {session.user?.email === 'lidian727@gmail.com' && (
+                              <a
+                                href="/admin/users"
+                                className="px-4 py-2 text-sm bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors"
+                              >
+                                Admin Panel
+                              </a>
+                            )}
+                            <button
+                              onClick={() => signOut({ callbackUrl: '/' })}
+                              className="px-4 py-2 text-sm text-gray-600 hover:text-gray-900"
+                            >
+                              Sign out
+                            </button>
+                          </div>
+                        </div>
             <ChatInterface userId={session.user?.id || session.user?.email || 'anonymous'} />
           </>
         )}

@@ -1,0 +1,24 @@
+{
+  "project_id": "da658a54-3999-4bdd-b862-edda80ba7561",
+  "project_title": "RAGMCP",
+  "resources": [
+    {
+      "id": "ef60c10f-0e5b-4d04-b777-ffeeda4fc93f",
+      "resource_type": "local_directory",
+      "resource_ref": {
+        "label": "RAGMCP",
+        "daemon_id": "01a0905a-e0e9-7dbc-8ea4-7d96be5a572a",
+        "local_path": "E:\\RAGMCP",
+        "execution_mode": "worktree"
+      }
+    },
+    {
+      "id": "3830a12d-c146-42e0-9c04-382d52016f9c",
+      "resource_type": "github_repo",
+      "resource_ref": {
+        "ref": "dev",
+        "url": "https://github.com/UlyssesLeoLee/RAGMCP.git"
+      }
+    }
+  ]
+}
