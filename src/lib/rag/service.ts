@@ -55,9 +55,9 @@ export class RAGService {
     this.vectorStore = createVectorStore(config.vectorProvider);
     this.embeddingProvider = createEmbeddingProvider(config.embeddingProvider);
     this.aiProvider = createAIProvider(config.aiProvider);
-    this.topK = config.topK ?? config.app?.topK ?? config.app.topK;
-    this.temperature = config.temperature ?? config.app?.temperature ?? config.app.temperature;
-    this.maxTokens = config.maxTokens ?? config.app?.maxTokens ?? config.app.maxTokens;
+    this.topK = config.topK ?? config.app?.topK ?? 5;
+    this.temperature = config.temperature ?? config.app?.temperature ?? 0.7;
+    this.maxTokens = config.maxTokens ?? config.app?.maxTokens ?? 4000;
   }
 
   async ingest(options: IngestOptions): Promise<{ documentId: string; chunksCount: number }> {

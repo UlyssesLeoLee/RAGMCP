@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 const IngestSchema = z.object({
   content: z.string().min(1),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   sourceType: z.enum(['text', 'markdown', 'json', 'conversation']).optional(),
   documentId: z.string().optional(),
   config: z.object({

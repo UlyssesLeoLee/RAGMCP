@@ -5,7 +5,7 @@ import { z } from 'zod';
 const SearchSchema = z.object({
   query: z.string().min(1),
   topK: z.number().optional(),
-  filter: z.record(z.unknown()).optional(),
+  filter: z.record(z.string(), z.unknown()).optional(),
   config: z.object({
     vectorProvider: z.enum(['upstash', 'pinecone']).optional(),
     aiProvider: z.enum(['openai', 'anthropic', 'google']).optional(),

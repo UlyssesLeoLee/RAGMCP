@@ -103,48 +103,46 @@ class AnthropicProvider implements AIProviderInterface {
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-    if (!this.client) await this.initialize();
-    const { Anthropic } = await import('@anthropic-ai/sdk');
-    const response = await (this.client as InstanceType<typeof Anthropic>).messages.create({
-      model: config.ai.anthropic.chatModel,
-      messages: options.messages.filter(m => m.role !== 'system').map(m => ({
-        role: m.role,
-        content: m.content,
-      })),
-      system: options.messages.find(m => m.role === 'system')?.content,
-      temperature: options.temperature ?? config.app.temperature,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-    });
-    return {
-      content: response.content[0]?.type === 'text' ? response.content[0].text : '',
-      usage: response.usage ? {
-        promptTokens: response.usage.input_tokens,
-        completionTokens: response.usage.output_tokens,
-        totalTokens: response.usage.input_tokens + response.usage.output_tokens,
-      } : undefined,
-    };
-  }
+      if (!this.client) await this.initialize();
+      const { Anthropic } = await import('@anthropic-ai/sdk');
+      const response = await (this.client as InstanceType<typeof Anthropic>).messages.create({
+        model: config.ai.anthropic.chatModel,
+        messages: options.messages.filter(m => m.role !== 'system').map(m => ({
+          role: m.role,
+          content: m.content,
+        })),
+        system: options.messages.find(m => m.role === 'system')?.content,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+      });
+      return {
+        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+        usage: response.usage ? {
+          promptTokens: response.usage.input_tokens,
+          completionTokens: response.usage.output_tokens,
+          totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+        } : undefined,
+      };
+    }
 
-  async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-    if (!this.client) await this.initialize();
-    const { Anthropic } = await import('@anthropic-ai/sdk');
-    const stream = await (this.client as InstanceType<typeof Anthropic>).messages.create({
-      model: config.ai.anthropic.chatModel,
-      messages: options.messages.filter(m => m.role !== 'system').map(m => ({
-        role: m.role,
-        content: m.content,
-      })),
-      system: options.messages.find(m => m.role === 'system')?.content,
-      temperature: options.temperature ?? config.app.temperature,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-      stream: true,
-    });
-    for await (const chunk of stream) {
-      if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
-        yield chunk.delta.text;
+    async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
+      if (!this.client) await this.initialize();
+      const { Anthropic } = await import('@anthropic-ai/sdk');
+      const stream = await (this.client as InstanceType<typeof Anthropic>).messages.create({
+        model: config.ai.anthropic.chatModel,
+        messages: options.messages.filter(m => m.role !== 'system').map(m => ({
+          role: m.role,
+          content: m.content,
+        })),
+        system: options.messages.find(m => m.role === 'system')?.content,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+        stream: true,
+      });
+      for await (const chunk of stream) {
+        if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
+          yield chunk.delta.text;
+        }
       }
     }
-  }
 }
 
 class GoogleProvider implements AIProviderInterface {

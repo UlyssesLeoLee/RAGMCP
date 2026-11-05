@@ -11,7 +11,7 @@ const ChatSchema = z.object({
     })
   ).optional(),
   topK: z.number().optional(),
-  filter: z.record(z.unknown()).optional(),
+  filter: z.record(z.string(), z.unknown()).optional(),
   systemPrompt: z.string().optional(),
   stream: z.boolean().optional(),
   config: z.object({
