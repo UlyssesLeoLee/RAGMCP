@@ -12,6 +12,7 @@ export interface RAGConfig {
   topK?: number;
   temperature?: number;
   maxTokens?: number;
+  userId?: string; // User-specific namespace
   // Allow passing app config overrides
   app?: {
     topK?: number;
@@ -50,57 +51,70 @@ export class RAGService {
   private topK: number;
   private temperature: number;
   private maxTokens: number;
+  private userId: string;
 
   constructor(config: RAGConfig = {}) {
     this.vectorStore = createVectorStore(config.vectorProvider);
     this.embeddingProvider = createEmbeddingProvider(config.embeddingProvider);
     this.aiProvider = createAIProvider(config.aiProvider);
-    this.topK = config.topK ?? config.app?.topK ?? config.app.topK;
-    this.temperature = config.temperature ?? config.app?.temperature ?? config.app.temperature;
-    this.maxTokens = config.maxTokens ?? config.app?.maxTokens ?? config.app.maxTokens;
+    this.topK = config.topK ?? config.app?.topK ?? 5;
+    this.temperature = config.temperature ?? config.app?.temperature ?? 0.7;
+    this.maxTokens = config.maxTokens ?? config.app?.maxTokens ?? 4000;
+    this.userId = config.userId || 'anonymous';
+  }
+
+  private getUserNamespace(): string {
+    return `user:${this.userId}`;
   }
 
   async ingest(options: IngestOptions): Promise<{ documentId: string; chunksCount: number }> {
-    const { content, metadata = {}, sourceType = 'text', documentId } = options;
-    const docId = documentId || uuidv4();
+      const { content, metadata = {}, sourceType = 'text', documentId } = options;
+      const docId = documentId || uuidv4();
 
-    // Chunk the content based on source type
-    const chunks = sourceType === 'markdown' 
-      ? chunkMarkdown(content, { chunkSize: config.app.chunkSize, chunkOverlap: config.app.chunkOverlap })
-      : chunkText(content, { chunkSize: config.app.chunkSize, chunkOverlap: config.app.chunkOverlap });
+      // Chunk the content based on source type
+      const chunks = sourceType === 'markdown'
+        ? chunkMarkdown(content, { chunkSize: config.app.chunkSize, chunkOverlap: config.app.chunkOverlap })
+        : chunkText(content, { chunkSize: config.app.chunkSize, chunkOverlap: config.app.chunkOverlap });
 
-    // Generate embeddings for all chunks
-    const embeddings = await this.embeddingProvider.embedBatch(chunks);
+      // Generate embeddings for all chunks
+      const embeddings = await this.embeddingProvider.embedBatch(chunks);
 
-    // Create vector documents
-    const documents: VectorDocument[] = chunks.map((chunk, index) => ({
-      id: `${docId}-chunk-${index}`,
-      content: chunk,
-      metadata: {
-        ...metadata,
-        documentId: docId,
-        chunkIndex: index,
-        sourceType,
-        totalChunks: chunks.length,
-      },
-      embedding: embeddings[index],
-    }));
+      // Create vector documents with user namespace
+      const documents: VectorDocument[] = chunks.map((chunk, index) => ({
+        id: `${this.getUserNamespace()}:${docId}-chunk-${index}`,
+        content: chunk,
+        metadata: {
+          ...metadata,
+          documentId: docId,
+          chunkIndex: index,
+          sourceType,
+          totalChunks: chunks.length,
+          userId: this.userId,
+        },
+        embedding: embeddings[index],
+      }));
 
-    // Upsert to vector store
-    await this.vectorStore.upsert(documents);
+      // Upsert to vector store
+      await this.vectorStore.upsert(documents);
 
-    return { documentId: docId, chunksCount: chunks.length };
-  }
+      return { documentId: docId, chunksCount: chunks.length };
+    }
 
   async search(options: SearchOptions): Promise<SearchResult[]> {
-    const { query, topK = this.topK, filter } = options;
-    
-    // Generate embedding for query
-    const queryEmbedding = await this.embeddingProvider.embed(query);
-    
-    // Search vector store
-    return this.vectorStore.search(queryEmbedding, topK, filter);
-  }
+      const { query, topK = this.topK, filter = {} } = options;
+
+      // Add user namespace filter
+      const userFilter = {
+        ...filter,
+        userId: this.userId,
+      };
+
+      // Generate embedding for query
+      const queryEmbedding = await this.embeddingProvider.embed(query);
+
+      // Search vector store
+      return this.vectorStore.search(queryEmbedding, topK, userFilter);
+    }
 
   async chat(options: ChatOptions): Promise<string> {
     const { query, conversationHistory = [], topK = this.topK, filter, systemPrompt } = options;
@@ -171,16 +185,31 @@ ${context}`,
   }
 
   async deleteDocument(documentId: string): Promise<void> {
-    // Note: This requires knowing the chunk IDs
-    // In production, you'd want to track document IDs separately
-    // For now, we'll need to search and delete
-    // This is a simplified implementation
-  }
+      // Note: This requires knowing the chunk IDs
+      // In production, you'd want to track document IDs separately
+      // For now, we'll need to search and delete
+      // This is a simplified implementation
+    }
 
-  async close(): Promise<void> {
-    await this.vectorStore.close();
+    async deleteAllUserDocuments(): Promise<void> {
+      // Delete all documents for this user by searching with userId filter
+      // and deleting the results. This is a simplified approach.
+      // In production, you might want a more efficient bulk delete.
+      const results = await this.search({
+        query: '', // Empty query to match all
+        topK: 10000,
+        filter: { userId: this.userId },
+      });
+      if (results.length > 0) {
+        const ids = results.map(r => r.id);
+        await this.vectorStore.delete(ids);
+      }
+    }
+
+    async close(): Promise<void> {
+      await this.vectorStore.close();
+    }
   }
-}
 
 // Singleton instance for convenience
 let defaultRAGService: RAGService | null = null;

@@ -68,12 +68,12 @@ class UpstashVectorStore implements VectorStore {
     const results = await (this.index as InstanceType<typeof Index>).query({
       vector: queryEmbedding,
       topK,
-      filter: filter as Record<string, string | number | boolean> | undefined,
+      filter: filter ? JSON.stringify(filter) : undefined,
       includeData: true,
       includeMetadata: true,
     });
     return results.map(r => ({
-      id: r.id,
+      id: String(r.id),
       content: r.data as string,
       metadata: r.metadata as Record<string, unknown>,
       score: r.score,
@@ -115,20 +115,20 @@ class PineconeVectorStore implements VectorStore {
   }
 
   async search(queryEmbedding: number[], topK: number, filter?: Record<string, unknown>): Promise<SearchResult[]> {
-    if (!this.index) await this.initialize();
-    const results = await (this.index as { query: (args: { vector: number[]; topK: number; filter?: Record<string, unknown>; includeMetadata: boolean }) => Promise<{ matches: unknown[] }> }).query({
-      vector: queryEmbedding,
-      topK,
-      filter,
-      includeMetadata: true,
-    });
-    return (results.matches || []).map((m: Record<string, unknown>) => ({
-      id: String(m.id),
-      content: (m.metadata?.content as string) || '',
-      metadata: m.metadata as Record<string, unknown>,
-      score: (m.score as number) ?? 0,
-    }));
-  }
+      if (!this.index) await this.initialize();
+      const results = await (this.index as { query: (args: { vector: number[]; topK: number; filter?: Record<string, unknown>; includeMetadata: boolean }) => Promise<{ matches: Array<Record<string, unknown>> }> }).query({
+        vector: queryEmbedding,
+        topK,
+        filter,
+        includeMetadata: true,
+      });
+      return (results.matches || []).map((m: Record<string, unknown>) => ({
+        id: String(m.id),
+        content: (m.metadata as Record<string, unknown>)?.content as string || '',
+        metadata: m.metadata as Record<string, unknown>,
+        score: (m.score as number) ?? 0,
+      }));
+    }
 
   async delete(ids: string[]): Promise<void> {
     if (!this.index) await this.initialize();
