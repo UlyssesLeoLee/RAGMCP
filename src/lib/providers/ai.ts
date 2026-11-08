@@ -1,4 +1,7 @@
 import { config, AIProvider } from '@/lib/config';
+import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -26,37 +29,36 @@ export interface AIProviderInterface {
   chatStream(options: ChatCompletionOptions): AsyncIterable<string>;
 }
 
-export function createAIProvider(provider?: AIProvider): AIProviderInterface {
-  const selectedProvider = provider || 'openai';
-  
-  switch (selectedProvider) {
+/**
+ * Create an AI chat provider. The API key is supplied by the caller
+ * (per-request) and is only held in memory for this provider instance.
+ * There is no server-side fallback key.
+ */
+export function createAIProvider(provider: AIProvider, apiKey: string): AIProviderInterface {
+  if (!apiKey || apiKey.trim().length === 0) {
+    throw new Error('Missing API key for provider: ' + provider);
+  }
+  switch (provider) {
     case 'openai':
-      return new OpenAIProvider();
+      return new OpenAIProvider(apiKey);
     case 'anthropic':
-      return new AnthropicProvider();
+      return new AnthropicProvider(apiKey);
     case 'google':
-      return new GoogleProvider();
+      return new GoogleProvider(apiKey);
     default:
-      throw new Error(`Unknown AI provider: ${selectedProvider}`);
+      throw new Error(`Unknown AI provider: ${provider}`);
   }
 }
 
 class OpenAIProvider implements AIProviderInterface {
-  private client: unknown;
+  private client: OpenAI;
 
-  constructor() {
-    this.initialize();
-  }
-
-  private async initialize() {
-    const { OpenAI } = await import('openai');
-    this.client = new OpenAI({ apiKey: config.ai.openai.apiKey });
+  constructor(apiKey: string) {
+    this.client = new OpenAI({ apiKey });
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-    if (!this.client) await this.initialize();
-    const { OpenAI } = await import('openai');
-    const response = await (this.client as InstanceType<typeof OpenAI>).chat.completions.create({
+    const response = await this.client.chat.completions.create({
       model: config.ai.openai.chatModel,
       messages: options.messages,
       temperature: options.temperature ?? config.app.temperature,
@@ -74,9 +76,7 @@ class OpenAIProvider implements AIProviderInterface {
   }
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-    if (!this.client) await this.initialize();
-    const { OpenAI } = await import('openai');
-    const stream = await (this.client as InstanceType<typeof OpenAI>).chat.completions.create({
+    const stream = await this.client.chat.completions.create({
       model: config.ai.openai.chatModel,
       messages: options.messages,
       temperature: options.temperature ?? config.app.temperature,
@@ -91,95 +91,71 @@ class OpenAIProvider implements AIProviderInterface {
 }
 
 class AnthropicProvider implements AIProviderInterface {
-  private client: unknown;
+  private client: Anthropic;
 
-  constructor() {
-    this.initialize();
-  }
-
-  private async initialize() {
-    const { Anthropic } = await import('@anthropic-ai/sdk');
-    this.client = new Anthropic({ apiKey: config.ai.anthropic.apiKey });
+  constructor(apiKey: string) {
+    this.client = new Anthropic({ apiKey });
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-      if (!this.client) await this.initialize();
-      const { Anthropic } = await import('@anthropic-ai/sdk');
-      const response = await (this.client as InstanceType<typeof Anthropic>).messages.create({
-        model: config.ai.anthropic.chatModel,
-        messages: options.messages.filter(m => m.role !== 'system').map(m => ({
-          role: m.role,
-          content: m.content,
-        })),
-        system: options.messages.find(m => m.role === 'system')?.content,
-        max_tokens: options.maxTokens ?? config.app.maxTokens,
-      });
-      return {
-        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
-        usage: response.usage ? {
-          promptTokens: response.usage.input_tokens,
-          completionTokens: response.usage.output_tokens,
-          totalTokens: response.usage.input_tokens + response.usage.output_tokens,
-        } : undefined,
-      };
-    }
-
-    async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-      if (!this.client) await this.initialize();
-      const { Anthropic } = await import('@anthropic-ai/sdk');
-      const stream = await (this.client as InstanceType<typeof Anthropic>).messages.create({
-        model: config.ai.anthropic.chatModel,
-        messages: options.messages.filter(m => m.role !== 'system').map(m => ({
-          role: m.role,
-          content: m.content,
-        })),
-        system: options.messages.find(m => m.role === 'system')?.content,
-        max_tokens: options.maxTokens ?? config.app.maxTokens,
-        stream: true,
-      });
-      for await (const chunk of stream) {
-        if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
-          yield chunk.delta.text;
-        }
-      }
-    }
-}
-
-class GoogleProvider implements AIProviderInterface {
-  private client: unknown;
-
-  constructor() {
-    this.initialize();
-  }
-
-  private async initialize() {
-    const { GoogleGenerativeAI } = await import('@google/generative-ai');
-    this.client = new GoogleGenerativeAI(config.ai.google.apiKey!);
-  }
-
-  async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-    if (!this.client) await this.initialize();
-    const { GoogleGenerativeAI } = await import('@google/generative-ai');
-    const model = (this.client as InstanceType<typeof GoogleGenerativeAI>).getGenerativeModel({ 
-      model: config.ai.google.chatModel 
+    const response = await this.client.messages.create({
+      model: config.ai.anthropic.chatModel,
+      messages: options.messages.filter(m => m.role !== 'system').map(m => ({
+        role: m.role,
+        content: m.content,
+      })),
+      system: options.messages.find(m => m.role === 'system')?.content,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
     });
-    const prompt = options.messages.map(m => `${m.role}: ${m.content}`).join('\n');
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
     return {
-      content: response.text(),
-      usage: undefined, // Google doesn't provide usage in the same way
+      content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+      usage: response.usage ? {
+        promptTokens: response.usage.input_tokens,
+        completionTokens: response.usage.output_tokens,
+        totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+      } : undefined,
     };
   }
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-    if (!this.client) await this.initialize();
-    const { GoogleGenerativeAI } = await import('@google/generative-ai');
-    const model = (this.client as InstanceType<typeof GoogleGenerativeAI>).getGenerativeModel({ 
-      model: config.ai.google.chatModel 
+    const stream = this.client.messages.stream({
+      model: config.ai.anthropic.chatModel,
+      messages: options.messages.filter(m => m.role !== 'system').map(m => ({
+        role: m.role,
+        content: m.content,
+      })),
+      system: options.messages.find(m => m.role === 'system')?.content,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
     });
+    for await (const event of stream) {
+      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+        yield event.delta.text;
+      }
+    }
+  }
+}
+
+class GoogleProvider implements AIProviderInterface {
+  private model: ReturnType<GoogleGenerativeAI['getGenerativeModel']>;
+
+  constructor(apiKey: string) {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    this.model = genAI.getGenerativeModel({ model: config.ai.google.chatModel });
+  }
+
+  async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
     const prompt = options.messages.map(m => `${m.role}: ${m.content}`).join('\n');
-    const result = await model.generateContentStream(prompt);
+    const result = await this.model.generateContent(prompt);
+    const response = await result.response;
+    return {
+      content: response.text(),
+      usage: undefined,
+    };
+  }
+
+  async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
+    const prompt = options.messages.map(m => `${m.role}: ${m.content}`).join('\n');
+    const result = await this.model.generateContentStream(prompt);
     for await (const chunk of result.stream) {
       const text = chunk.text();
       if (text) yield text;

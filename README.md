@@ -1,21 +1,20 @@
-# RAGMCP - Personal Context RAG on Vercel
+# RAGMCP - Personal Context RAG (Single-User)
 
-A universal RAG (Retrieval-Augmented Generation) service that bridges memories across multiple AI providers (OpenAI, Anthropic, Google) with support for multiple vector databases (Upstash Vector, Pinecone).
+A personal RAG (Retrieval-Augmented Generation) service deployed on Vercel that bridges memories across AI providers. It ingests your documents, vectorizes them with Upstash Vector's **built-in embedding model** (`BAAI/bge-m3`), and exposes a universal context API that any AI program can call.
 
-## Live Demo
+**Single-user by design**: only the owner (`lidian727@gmail.com`) can sign in. There is no multi-tenancy, no user invitation, and no admin panel.
 
-**Vercel Deployment**: [https://ragmcp.vercel.app](https://ragmcp.vercel.app) (replace with your actual Vercel URL after deployment)
+**Bring-your-own AI key**: the server stores **no AI provider keys**. Chat callers pass their own key per request; ingest and search need no AI key at all.
 
 ## Features
 
-- **Multi-provider AI Support**: OpenAI, Anthropic, Google Gemini
-- **Multi-vector Database**: Upstash Vector, Pinecone
-- **Flexible Ingestion**: Text, Markdown, JSON, and conversation formats
-- **Streaming Chat**: Real-time streaming responses (SSE)
-- **Source Citations**: View retrieved sources for each response
-- **User Isolation**: Each user has their own vector namespace (`user:{email}:...`)
-- **Admin Authorization**: Invite-only access managed by admin (`lidian727@gmail.com`)
-- **Vercel Ready**: Deploy to Vercel with zero configuration
+- **Single-user access**: Google OAuth restricted to the owner account, plus a personal API token (`RAG_API_TOKEN`) for programmatic callers.
+- **Built-in embeddings**: Upstash Vector embeds text server-side (`BAAI/bge-m3`, 1024-dim, multilingual) — no embedding API key required.
+- **Multi-provider chat**: OpenAI, Anthropic, Google Gemini — each caller supplies its own key per request.
+- **Flexible ingestion**: text, markdown, JSON, and conversation formats.
+- **Streaming chat**: real-time SSE responses.
+- **Source citations**: retrieve matched chunks with scores.
+- **Vercel Ready**: deploy to Vercel with the environment variables below.
 
 ## Quick Start
 
@@ -24,102 +23,120 @@ A universal RAG (Retrieval-Augmented Generation) service that bridges memories a
 ```bash
 git clone https://github.com/UlyssesLeoLee/RAGMCP.git
 cd RAGMCP
-npm install
+npm ci
 ```
 
-### 2. Configure Environment
+### 2. Create the Upstash Vector index (important)
 
-Copy `.env.example` to `.env.local` and fill in your API keys:
+Create the database at <https://console.upstash.com/vector> and **select Embedding Model = `BAAI/bge-m3`** (metric: COSINE, the default). This choice is fixed at creation — if you pick a different model/dimension you must recreate the database.
+
+### 3. Configure Environment
+
+Copy `.env.example` to `.env.local` and fill in the values:
 
 ```bash
 cp .env.example .env.local
 ```
 
-**Required variables** (at minimum one vector DB + one AI provider + auth):
+Nine variables are required (see `.env.example` for details):
 
 | Category | Variables |
 |----------|-----------|
-| **Vector DB** (choose one) | `UPSTASH_VECTOR_URL` + `UPSTASH_VECTOR_TOKEN` **OR** `PINECONE_API_KEY` + `PINECONE_INDEX_NAME` + `PINECONE_ENVIRONMENT` |
-| **Redis** (for auth sessions) | `UPSTASH_REDIS_URL` + `UPSTASH_REDIS_TOKEN` |
-| **AI Provider** (at least one) | `OPENAI_API_KEY` **OR** `ANTHROPIC_API_KEY` **OR** `GOOGLE_GENERATIVE_AI_API_KEY` |
+| **Vector DB** | `UPSTASH_VECTOR_URL` + `UPSTASH_VECTOR_TOKEN` |
+| **Redis** (auth sessions) | `UPSTASH_REDIS_URL` + `UPSTASH_REDIS_TOKEN` |
 | **Google OAuth** | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` |
-| **NextAuth** | `NEXTAUTH_SECRET` (generate: `openssl rand -base64 32`) + `NEXTAUTH_URL` |
+| **NextAuth** | `NEXTAUTH_SECRET` (`openssl rand -base64 32`) + `NEXTAUTH_URL` |
+| **API token** | `RAG_API_TOKEN` (`openssl rand -hex 32`) |
 
-### 3. Run Locally
+No AI provider keys are configured server-side.
+
+### 4. Run Locally
 
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000)
+Open <http://localhost:3000> and sign in with the owner Google account.
 
-### 4. First Login & User Management
+## Authentication
 
-1. Sign in with Google at `http://localhost:3000`
-2. **Admin** (`lidian727@gmail.com`) gets automatic access
-3. Admin visits `/admin/users` to invite other users by email
-4. Invited users can then sign in with their Google accounts
+All `/api/rag/*` endpoints (except `GET /api/rag/providers`, which is a static list) accept **exactly one** of:
+
+1. **Owner web session** — sign in with Google as `lidian727@gmail.com`. Any other account is rejected at the OAuth callback.
+2. **Bearer token** — `Authorization: Bearer <RAG_API_TOKEN>` for programmatic callers.
+
+Anything else returns `401`. If `RAG_API_TOKEN` is unset, empty, shorter than 32 characters, or still a `CHANGE_ME…` placeholder, Bearer auth is rejected (fail-closed).
 
 ## API Endpoints
-
-All RAG endpoints require authentication (Google OAuth session). Each user accesses only their own data.
 
 ### Base URL
 
 ```
 Local:    http://localhost:3000/api
-Vercel:   https://your-project.vercel.app/api
+Vercel:   https://vercel-rag-gateway.vercel.app/api
+```
+
+All examples below use the Bearer token:
+
+```bash
+export RAG="https://vercel-rag-gateway.vercel.app/api"
+export TOKEN="<your RAG_API_TOKEN>"
 ```
 
 ### 1. Ingest Documents
 
-Store documents in your personal vector database.
+Store documents in your personal vector database. Embeddings are generated by Upstash's built-in model — **no AI key needed**.
 
 ```
 POST /api/rag/ingest
+Authorization: Bearer <RAG_API_TOKEN>
 Content-Type: application/json
 
 {
   "content": "Your document content here",
-  "metadata": { "source": "example", "tags": ["tag1", "tag2"] },
+  "metadata": { "source": "chatgpt", "tags": ["memory"] },
   "sourceType": "text|markdown|json|conversation",
   "documentId": "optional-custom-id"
 }
 ```
 
-**Response:**
-```json
-{
-  "success": true,
-  "data": {
-    "documentId": "uuid",
-    "chunksCount": 5
-  }
-}
-```
+> Tip: set `metadata.source` to the originating AI (`chatgpt`, `claude`, `gemini`, …) so you can filter retrieval per source later.
 
-**cURL Example:**
 ```bash
-curl -X POST http://localhost:3000/api/rag/ingest   -H "Content-Type: application/json"   -d '{
-    "content": "RAGMCP is a personal context RAG service...",
-    "metadata": { "source": "docs", "category": "overview" },
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "RAGMCP is my personal context service...",
+    "metadata": { "source": "docs" },
     "sourceType": "markdown"
   }'
 ```
 
+**Response:**
+```json
+{ "success": true, "data": { "documentId": "uuid", "chunksCount": 5 } }
+```
+
 ### 2. Vector Search
 
-Search your personal knowledge base.
+Search your personal knowledge base. **No AI key needed.**
 
 ```
 POST /api/rag/search
+Authorization: Bearer <RAG_API_TOKEN>
 Content-Type: application/json
 
-{
-  "query": "search query",
-  "topK": 5,
-  "filter": { "source": "example" }
-}
+{ "query": "search query", "topK": 5, "filter": { "source": "chatgpt" } }
+```
+
+`filter` is a simple key/value object converted to Upstash's SQL-like filter syntax (`source = 'chatgpt'`). Values are escaped; array values become `OR` groups.
+
+```bash
+curl -X POST "$RAG/rag/search" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What did I say about RAG?", "topK": 3}'
 ```
 
 **Response:**
@@ -127,210 +144,131 @@ Content-Type: application/json
 {
   "success": true,
   "data": [
-    {
-      "id": "user:email:doc-chunk-0",
-      "content": "Relevant content...",
-      "metadata": { "documentId": "uuid", "sourceType": "text", ... },
-      "score": 0.92
-    }
+    { "id": "doc-chunk-0", "content": "...", "metadata": { "source": "chatgpt", "documentId": "uuid" }, "score": 0.92 }
   ]
 }
 ```
 
-**cURL Example:**
-```bash
-curl -X POST http://localhost:3000/api/rag/search   -H "Content-Type: application/json"   -d '{"query": "What is RAGMCP?", "topK": 3}'
-```
+### 3. RAG Chat
 
-### 3. RAG Chat (Non-streaming)
-
-Chat with AI using your personal context.
+Chat grounded in your personal context. **Requires caller-supplied AI credentials** — the server has no keys.
 
 ```
 POST /api/rag/chat
+Authorization: Bearer <RAG_API_TOKEN>
 Content-Type: application/json
 
 {
   "query": "Your question",
-  "conversationHistory": [
-    { "role": "user", "content": "Previous question" },
-    { "role": "assistant", "content": "Previous answer" }
-  ],
+  "conversationHistory": [ { "role": "user", "content": "..." } ],
   "topK": 5,
-  "systemPrompt": "Custom system prompt (optional)"
+  "systemPrompt": "optional",
+  "stream": false,
+  "credentials": { "provider": "openai", "apiKey": "***" }
 }
+```
+
+- `credentials.provider`: `openai` | `anthropic` | `google`
+- The key is used in-memory for this request only: never stored, logged, or echoed back (validation errors redact submitted values).
+
+```bash
+curl -X POST "$RAG/rag/chat" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Summarize my notes about RAG", "credentials": {"provider": "openai", "apiKey": "***"}}'
 ```
 
 **Response:**
 ```json
-{
-  "success": true,
-  "data": {
-    "content": "AI response based on your documents..."
-  }
-}
+{ "success": true, "data": { "content": "AI response based on your documents..." } }
 ```
 
-**cURL Example:**
-```bash
-curl -X POST http://localhost:3000/api/rag/chat   -H "Content-Type: application/json"   -d '{"query": "Summarize my documents about RAG"}'
-```
+### 4. RAG Chat (Streaming, SSE)
 
-### 4. RAG Chat (Streaming)
-
-Real-time streaming response via Server-Sent Events (SSE).
+Same request with `"stream": true`. Returns a `text/event-stream`:
 
 ```
-POST /api/rag/chat
-Content-Type: application/json
+data: {"content":"First token"}
 
-{
-  "query": "Your question",
-  "stream": true
-}
-```
-
-**Response (SSE stream):**
-```
-data: {"content": "First token"}
-
-data: {"content": "Second token"}
-
-data: {"content": "Third token"}
+data: {"content":" more"}
 
 data: [DONE]
 ```
 
-**JavaScript Client Example:**
 ```javascript
-const response = await fetch('/api/rag/chat', {
+const response = await fetch('https://vercel-rag-gateway.vercel.app/api/rag/chat', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ query: 'Hello', stream: true })
+  headers: {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${RAG_API_TOKEN}`,
+  },
+  body: JSON.stringify({
+    query: 'Hello',
+    stream: true,
+    credentials: { provider: 'anthropic', apiKey: '<your…key>' },
+  }),
 });
 
 const reader = response.body.getReader();
 const decoder = new TextDecoder();
-
 while (true) {
   const { done, value } = await reader.read();
   if (done) break;
-  
-  const chunk = decoder.decode(value);
-  const lines = chunk.split('\n\n');
-  
-  for (const line of lines) {
-    if (line.startsWith('data: ')) {
-      const data = line.slice(6);
-      if (data === '[DONE]') return;
-      const parsed = JSON.parse(data);
-      console.log(parsed.content); // Stream tokens
-    }
+  for (const line of decoder.decode(value).split('\n\n')) {
+    if (!line.startsWith('data: ')) continue;
+    const data = line.slice(6);
+    if (data === '[DONE]') break;
+    console.log(JSON.parse(data).content);
   }
 }
 ```
 
 ### 5. List Providers & Models
 
-Get available AI providers and models.
+Static listing; no authentication required.
 
 ```
 GET /api/rag/providers
 ```
 
-**Response:**
-```json
-{
-  "providers": {
-    "vector": ["upstash", "pinecone"],
-    "ai": ["openai", "anthropic", "google"],
-    "embedding": ["openai", "google"]
-  },
-  "models": {
-    "openai": {
-      "chat": ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
-      "embedding": ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"]
-    },
-    "anthropic": {
-      "chat": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"]
-    },
-    "google": {
-      "chat": ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-1.0-pro"],
-      "embedding": ["embedding-001"]
-    }
-  }
-}
-```
+## Web UI
 
-### 6. Admin: User Management (Admin Only)
+Sign in at the site root with the owner Google account. Before chatting, click **⚙ Set key**, choose a provider, and paste that provider's API key — it is kept in `sessionStorage` (this browser tab only) and sent with each chat request. Ingest/search via the API need no key.
 
-Requires admin session (`lidian727@gmail.com`).
-
-**List authorized users:**
-```
-GET /api/admin/users
-```
-
-**Add authorized user:**
-```
-POST /api/admin/users
-Content-Type: application/json
-
-{ "email": "user@example.com" }
-```
-
-**Remove authorized user:**
-```
-DELETE /api/admin/users/user%40example.com
-```
-
-**Admin UI:** Visit `/admin/users` in browser for visual management.
-
-## Configuration
-
-### Environment Variables Reference
+## Environment Variables Reference
 
 ```env
-# Vector Database (choose one)
-# Upstash Vector
+# Upstash Vector (index created with BAAI/bge-m3 built-in embeddings)
 UPSTASH_VECTOR_URL=https://xxx.upstash.io
-UPSTASH_VECTOR_TOKEN=xxx
+UPSTASH_VECTOR_TOKEN=***
 
-# OR Pinecone
-PINECONE_API_KEY=xxx
-PINECONE_INDEX_NAME=ragmcp
-PINECONE_ENVIRONMENT=us-east-1
-
-# Redis for Auth Sessions (required)
+# Upstash Redis (auth sessions)
 UPSTASH_REDIS_URL=https://xxx.upstash.io
-UPSTASH_REDIS_TOKEN=xxx
+UPSTASH_REDIS_TOKEN=***
 
-# AI Providers (at least one)
-OPENAI_API_KEY=sk-xxx
-ANTHROPIC_API_KEY=sk-ant-xxx
-GOOGLE_GENERATIVE_AI_API_KEY=xxx
-
-# Google OAuth (required)
+# Google OAuth (owner-only sign-in)
 GOOGLE_CLIENT_ID=xxx.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=xxx
+GOOGLE_CLIENT_SECRET=***
 
-# NextAuth (required)
-NEXTAUTH_SECRET=xxx  # Generate: openssl rand -base64 32
-NEXTAUTH_URL=https://your-project.vercel.app
+# NextAuth
+NEXTAUTH_SECRET=***   # openssl rand -base64 32
+NEXTAUTH_URL=https://vercel-rag-gateway.vercel.app
+
+# Personal API token for programmatic callers
+RAG_API_TOKEN=***        # openssl rand -hex 32
 ```
 
 ### Google Cloud Console Setup
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com)
-2. Create OAuth 2.0 Client ID
-3. Authorized redirect URI: `https://your-project.vercel.app/api/auth/callback/google`
-4. Copy Client ID and Secret to environment variables
+1. Go to [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials)
+2. Configure the OAuth consent screen (External; add `lidian727@gmail.com` as a test user)
+3. Create an **OAuth client ID** of type **Web application**
+4. Authorized redirect URI: `https://vercel-rag-gateway.vercel.app/api/auth/callback/google`
 
 ### Upstash Setup
 
-1. **Vector**: Create database at [Upstash Vector](https://console.upstash.com/vector)
-2. **Redis**: Create database at [Upstash Redis](https://console.upstash.com/redis)
-3. Copy URL and Token to environment variables
+1. **Vector**: create a database at [Upstash Vector](https://console.upstash.com/vector) — **Embedding Model: `BAAI/bge-m3`**, metric COSINE. Copy `UPSTASH_VECTOR_API_REST_URL` / `UPSTASH_VECTOR_API_REST_TOKEN` from the REST API section.
+2. **Redis**: create a database at [Upstash Redis](https://console.upstash.com/redis). Copy `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`.
 
 ## Project Structure
 
@@ -339,102 +277,52 @@ src/
 ├── app/
 │   ├── api/
 │   │   ├── auth/[...nextauth]/route.ts  # NextAuth handler
-│   │   ├── admin/users/route.ts          # Admin user management
-│   │   ├── admin/users/[email]/route.ts  # Admin user delete
 │   │   └── rag/
-│   │       ├── ingest/route.ts           # Document ingestion
-│   │       ├── search/route.ts           # Vector search
-│   │       ├── chat/route.ts             # RAG chat (SSE + regular)
-│   │       └── providers/route.ts        # Provider/model listing
-│   ├── admin/users/page.tsx              # Admin UI
+│   │       ├── ingest/route.ts           # Document ingestion (owner auth)
+│   │       ├── search/route.ts           # Vector search (owner auth)
+│   │       ├── chat/route.ts             # RAG chat + SSE (owner auth + caller AI key)
+│   │       └── providers/route.ts        # Static provider/model listing
 │   ├── auth/signin/page.tsx              # Sign-in page
 │   ├── auth/error/page.tsx               # Auth error page
 │   ├── page.tsx                          # Main chat interface
 │   └── layout.tsx                        # Root layout with SessionProvider
 ├── components/
-│   └── ChatInterface.tsx                 # React chat component
-├── lib/
-│   ├── auth.ts                           # NextAuth config + user auth
-│   ├── config.ts                         # App configuration
-│   ├── vector/store.ts                   # Vector store abstractions
-│   ├── embeddings/provider.ts            # Embedding providers
-│   ├── providers/ai.ts                   # AI chat providers
-│   ├── utils/chunking.ts                 # Text chunking
-│   └── rag/service.ts                    # Main RAG service
+│   └── ChatInterface.tsx                 # Chat UI with per-tab AI key input
+└── lib/
+    ├── auth.ts                           # NextAuth config (owner-only sign-in)
+    ├── api-auth.ts                       # requireOwner gate (Bearer + session)
+    ├── config.ts                         # App configuration
+    ├── vector/store.ts                   # Upstash store (built-in embeddings) + filter builder
+    ├── providers/ai.ts                   # AI chat providers (caller-supplied keys)
+    ├── utils/chunking.ts                 # Text chunking
+    └── rag/service.ts                    # Per-request RAG service
 ```
 
 ## Deployment to Vercel
 
-### 1. Push to GitHub
-
-```bash
-git add .
-git commit -m "Initial commit"
-git push origin main
-```
-
-### 2. Import in Vercel
-
-1. Go to [Vercel Dashboard](https://vercel.com/dashboard)
-2. Click "Add New..." → "Project"
-3. Import your GitHub repository
-4. Framework preset: **Next.js** (auto-detected)
-
-### 3. Configure Environment Variables
-
-In Vercel Project Settings → Environment Variables, add all variables from `.env.example`:
-
-| Variable | Description |
-|----------|-------------|
-| `UPSTASH_VECTOR_URL` | Upstash Vector database URL |
-| `UPSTASH_VECTOR_TOKEN` | Upstash Vector token |
-| `UPSTASH_REDIS_URL` | Upstash Redis database URL |
-| `UPSTASH_REDIS_TOKEN` | Upstash Redis token |
-| `OPENAI_API_KEY` | OpenAI API key (optional if using others) |
-| `ANTHROPIC_API_KEY` | Anthropic API key (optional if using others) |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | Google AI API key (optional if using others) |
-| `GOOGLE_CLIENT_ID` | Google OAuth Client ID |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth Client Secret |
-| `NEXTAUTH_SECRET` | Random secret (run `openssl rand -base64 32`) |
-| `NEXTAUTH_URL` | Your Vercel deployment URL (e.g., `https://ragmcp.vercel.app`) |
-
-### 4. Deploy
-
-Click "Deploy" - Vercel will build and deploy automatically.
-
-### 5. Post-Deployment
-
-1. Update Google OAuth redirect URI to your Vercel URL
-2. Visit your deployment URL and sign in
-3. Admin (`lidian727@gmail.com`) can invite users at `/admin/users`
+1. Push to GitHub (`main` is the production branch of the `vercel-rag-gateway` project).
+2. Configure the nine environment variables in the Vercel dashboard (Project Settings → Environment Variables).
+3. Deploy (`vercel deploy --prod` or via the dashboard).
+4. Add the OAuth redirect URI in Google Cloud Console and sign in with the owner account.
 
 ## Security & Privacy
 
-- **User Isolation**: Each user's vectors are stored under `user:{email}:...` namespace
-- **No Cross-Access**: Users cannot access other users' documents
-- **Admin Control**: Only admin can invite/remove users
-- **OAuth Only**: No password storage, Google handles authentication
-- **Session Storage**: Encrypted sessions in Upstash Redis
+- **Owner-only**: Google sign-in is restricted to `lidian727@gmail.com`; all other accounts are rejected.
+- **Fail-closed API auth**: unauthenticated requests to `/api/rag/*` always get `401` (no anonymous fallback); placeholder/short `RAG_API_TOKEN` values are rejected.
+- **Constant-time token compare**: Bearer tokens are SHA-256 hashed and compared with `crypto.timingSafeEqual`.
+- **No server-side AI keys**: chat keys come per-request from the caller, are used in memory only, and are never logged (server logs record error names only) or echoed (validation errors are redacted).
+- **OAuth only**: no password storage; sessions live in Upstash Redis.
 
 ## Customization
 
-### Adding a New Vector Provider
+### Adding a New AI Chat Provider
 
-1. Implement `VectorStore` interface in `src/lib/vector/store.ts`
-2. Add provider to `createVectorStore()` function
-3. Add config in `src/lib/config.ts`
+1. Implement `AIProviderInterface` in `src/lib/providers/ai.ts` (constructor takes the caller-supplied API key).
+2. Add the provider to `createAIProvider()` and the `AIProvider` type in `src/lib/config.ts`.
 
-### Adding a New AI Provider
+### Changing the Embedding Model
 
-1. Implement `AIProviderInterface` in `src/lib/providers/ai.ts`
-2. Add provider to `createAIProvider()` function
-3. Add config in `src/lib/config.ts`
-
-### Adding a New Embedding Provider
-
-1. Implement `EmbeddingProvider` interface in `src/lib/embeddings/provider.ts`
-2. Add provider to `createEmbeddingProvider()` function
-3. Add config in `src/lib/config.ts`
+Embeddings are handled by the Upstash Vector index. Change the model by recreating the index (the model/dimension is fixed at creation) — no code change needed since ingest/search always send raw text.
 
 ## License
 
