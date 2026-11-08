@@ -19,6 +19,10 @@
     "UPSTASH_REDIS_TOKEN": "@upstash-redis-token",
     "OPENAI_API_KEY": "@openai-api-key",
     "ANTHROPIC_API_KEY": "@anthropic-api-key",
-    "GOOGLE_GENERATIVE_AI_API_KEY": "@google-generative-ai-api-key"
+    "GOOGLE_GENERATIVE_AI_API_KEY": "@google-generative-ai-api-key",
+    "GOOGLE_CLIENT_ID": "@google-client-id",
+    "GOOGLE_CLIENT_SECRET": "@google-client-secret",
+    "NEXTAUTH_SECRET": "@nextauth-secret",
+    "NEXTAUTH_URL": "@nextauth-url"
   }
 }
