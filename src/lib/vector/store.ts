@@ -1,10 +1,10 @@
-import { VectorProvider, config } from '@/lib/config';
+import { Index } from '@upstash/vector';
+import { config } from '@/lib/config';
 
 export interface VectorDocument {
   id: string;
   content: string;
   metadata: Record<string, unknown>;
-  embedding?: number[];
 }
 
 export interface SearchResult {
@@ -14,36 +14,17 @@ export interface SearchResult {
   score: number;
 }
 
-export interface VectorStore {
-  upsert(documents: VectorDocument[]): Promise<void>;
-  search(queryEmbedding: number[], topK: number, filter?: Record<string, unknown>): Promise<SearchResult[]>;
-  delete(ids: string[]): Promise<void>;
-  close(): Promise<void>;
-}
-
-export function createVectorStore(provider?: VectorProvider): VectorStore {
-  const selectedProvider = provider || (config.vector.upstash.url ? 'upstash' : 'pinecone');
-  
-  switch (selectedProvider) {
-    case 'upstash':
-      return new UpstashVectorStore();
-    case 'pinecone':
-      return new PineconeVectorStore();
-    default:
-      throw new Error(`Unknown vector provider: ${selectedProvider}`);
-  }
-}
-
-class UpstashVectorStore implements VectorStore {
-  private index: unknown;
+/**
+ * Upstash Vector store using the index's built-in embedding model
+ * (create the index with `BAAI/bge-m3`). Documents are upserted and queried
+ * by raw text (`data`), so no AI provider key is needed for embeddings.
+ *
+ * Filters use Upstash's SQL-like filter syntax, e.g. `source = 'chatgpt'`.
+ */
+export class UpstashVectorStore {
+  private index: Index;
 
   constructor() {
-    // Dynamic import to avoid build-time issues
-    this.initialize();
-  }
-
-  private async initialize() {
-    const { Index } = await import('@upstash/vector');
     this.index = new Index({
       url: config.vector.upstash.url!,
       token: config.vector.upstash.token!,
@@ -51,91 +32,70 @@ class UpstashVectorStore implements VectorStore {
   }
 
   async upsert(documents: VectorDocument[]): Promise<void> {
-    if (!this.index) await this.initialize();
-    const { Index } = await import('@upstash/vector');
-    const vectors = documents.map(doc => ({
-      id: doc.id,
-      vector: doc.embedding,
-      data: doc.content,
-      metadata: doc.metadata,
-    }));
-    await (this.index as InstanceType<typeof Index>).upsert(vectors);
+    await this.index.upsert(
+      documents.map(doc => ({
+        id: doc.id,
+        data: doc.content,
+        metadata: doc.metadata,
+      }))
+    );
   }
 
-  async search(queryEmbedding: number[], topK: number, filter?: Record<string, unknown>): Promise<SearchResult[]> {
-    if (!this.index) await this.initialize();
-    const { Index } = await import('@upstash/vector');
-    const results = await (this.index as InstanceType<typeof Index>).query({
-      vector: queryEmbedding,
+  async search(queryText: string, topK: number, filter?: string): Promise<SearchResult[]> {
+    const results = await this.index.query({
+      data: queryText,
       topK,
-      filter: filter ? JSON.stringify(filter) : undefined,
+      filter,
       includeData: true,
       includeMetadata: true,
     });
     return results.map(r => ({
       id: String(r.id),
-      content: r.data as string,
-      metadata: r.metadata as Record<string, unknown>,
+      content: (r.data as string) ?? '',
+      metadata: (r.metadata as Record<string, unknown>) ?? {},
       score: r.score,
     }));
   }
 
   async delete(ids: string[]): Promise<void> {
-    if (!this.index) await this.initialize();
-    const { Index } = await import('@upstash/vector');
-    await (this.index as InstanceType<typeof Index>).delete(ids);
+    if (ids.length === 0) return;
+    await this.index.delete(ids);
+  }
+
+  async deleteByFilter(filter: string): Promise<void> {
+    await this.index.delete({ filter });
   }
 
   async close(): Promise<void> {
-    // Upstash doesn't require explicit close
+    // Upstash REST client requires no explicit close.
   }
 }
 
-class PineconeVectorStore implements VectorStore {
-  private index: unknown;
-
-  constructor() {
-    this.initialize();
-  }
-
-  private async initialize() {
-    const { Pinecone } = await import('@pinecone-database/pinecone');
-    const pc = new Pinecone({ apiKey: config.vector.pinecone.apiKey! });
-    this.index = pc.index(config.vector.pinecone.indexName!);
-  }
-
-  async upsert(documents: VectorDocument[]): Promise<void> {
-    if (!this.index) await this.initialize();
-    const vectors = documents.map(doc => ({
-      id: doc.id,
-      values: doc.embedding!,
-      metadata: { ...doc.metadata, content: doc.content },
-    }));
-    await (this.index as { upsert: (args: { vectors: unknown[] }) => Promise<unknown> }).upsert({ vectors });
-  }
-
-  async search(queryEmbedding: number[], topK: number, filter?: Record<string, unknown>): Promise<SearchResult[]> {
-      if (!this.index) await this.initialize();
-      const results = await (this.index as { query: (args: { vector: number[]; topK: number; filter?: Record<string, unknown>; includeMetadata: boolean }) => Promise<{ matches: Array<Record<string, unknown>> }> }).query({
-        vector: queryEmbedding,
-        topK,
-        filter,
-        includeMetadata: true,
-      });
-      return (results.matches || []).map((m: Record<string, unknown>) => ({
-        id: String(m.id),
-        content: (m.metadata as Record<string, unknown>)?.content as string || '',
-        metadata: m.metadata as Record<string, unknown>,
-        score: (m.score as number) ?? 0,
-      }));
+/**
+ * Convert a plain key/value filter object into an Upstash SQL-like filter
+ * string. String values are single-quoted with escaping; numbers and booleans
+ * are emitted as-is. Arrays become `(key = 'a' OR key = 'b')`.
+ * Entries with unsupported value types or unsafe keys are ignored.
+ */
+export function buildFilterString(filter: Record<string, unknown>): string | undefined {
+  const clauses: string[] = [];
+  for (const [key, value] of Object.entries(filter)) {
+    // Only allow simple metadata keys to avoid filter-injection weirdness.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    if (typeof value === 'string') {
+      clauses.push(`${key} = '${value.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`);
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      clauses.push(`${key} = ${value}`);
+    } else if (Array.isArray(value) && value.every(v => typeof v === 'string' || typeof v === 'number')) {
+      const parts = value.map(v =>
+        typeof v === 'string' ? `${key} = '${v.replace(/\\/g, '\\\\').replace(/'/g, "''")}'` : `${key} = ${v}`
+      );
+      clauses.push(`(${parts.join(' OR ')})`);
     }
-
-  async delete(ids: string[]): Promise<void> {
-    if (!this.index) await this.initialize();
-    await (this.index as { deleteMany: (args: { ids: string[] }) => Promise<unknown> }).deleteMany({ ids });
   }
+  return clauses.length > 0 ? clauses.join(' AND ') : undefined;
+}
 
-  async close(): Promise<void> {
-    // Pinecone doesn't require explicit close
-  }
+export function createVectorStore(): UpstashVectorStore {
+  return new UpstashVectorStore();
 }

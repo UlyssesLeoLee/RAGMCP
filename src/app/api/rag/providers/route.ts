@@ -1,24 +1,26 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 
 export async function GET() {
   return NextResponse.json({
     providers: {
-      vector: ['upstash', 'pinecone'],
+      vector: ['upstash'],
+      embedding: ['upstash-builtin (BAAI/bge-m3)'],
       ai: ['openai', 'anthropic', 'google'],
-      embedding: ['openai', 'google'],
     },
     models: {
       openai: {
-        chat: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
-        embedding: ['text-embedding-3-small', 'text-embedding-3-large', 'text-embedding-ada-002'],
+        chat: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1'],
       },
       anthropic: {
-        chat: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
+        chat: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
       },
       google: {
-        chat: ['gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-1.0-pro'],
-        embedding: ['embedding-001'],
+        chat: ['gemini-3.8-flash', 'gemini-3.1-pro-preview'],
       },
+    },
+    notes: {
+      embeddings: 'Handled by the Upstash Vector index (built-in BAAI/bge-m3 model). Ingest and search require no AI API key.',
+      chat: 'Chat requires caller-supplied credentials: { "credentials": { "provider": "...", "apiKey": "***" } }.',
     },
   });
 }

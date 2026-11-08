@@ -7,23 +7,37 @@ interface Message {
   content: string
 }
 
-interface Source {
-  content: string
-  metadata: Record<string, unknown>
-  score: number
+type ProviderName = 'openai' | 'anthropic' | 'google'
+
+const PROVIDER_STORAGE_KEY = 'ragmcp.provider'
+const STORAGE_SECRET_NAME = 'ragmcp.credential'
+
+// sessionStorage is only available in the browser; guard for SSR/prerender.
+function readStored(key: string): string | null {
+  if (typeof window === 'undefined') return null
+  return window.sessionStorage.getItem(key)
 }
 
-interface ChatInterfaceProps {
-  userId?: string
-}
-
-export function ChatInterface({ userId }: ChatInterfaceProps) {
+export function ChatInterface() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const [sources, setSources] = useState<Source[]>([])
-  const [showSources, setShowSources] = useState(false)
+  const [provider, setProvider] = useState<ProviderName>(
+    () => (readStored(PROVIDER_STORAGE_KEY) as ProviderName | null) ?? 'openai'
+  )
+  const [apiKey, setApiKey] = useState(() => readStored(STORAGE_SECRET_NAME) ?? '')
+  const [showKeyInput, setShowKeyInput] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+
+  const handleProviderChange = (value: ProviderName) => {
+    setProvider(value)
+    sessionStorage.setItem(PROVIDER_STORAGE_KEY, value)
+  }
+
+  const handleApiKeyChange = (value: string) => {
+    setApiKey(value)
+    sessionStorage.setItem(STORAGE_SECRET_NAME, value)
+  }
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -37,11 +51,19 @@ export function ChatInterface({ userId }: ChatInterfaceProps) {
     e.preventDefault()
     if (!input.trim() || isLoading) return
 
+    if (!apiKey.trim()) {
+      setShowKeyInput(true)
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        content: 'Please set your AI provider API key first (⚙ button above). The key is kept in this browser tab only.',
+      }])
+      return
+    }
+
     const userMessage = input
     setInput('')
     setIsLoading(true)
 
-    // Add user message
     setMessages(prev => [...prev, { role: 'user', content: userMessage }])
 
     try {
@@ -52,6 +74,7 @@ export function ChatInterface({ userId }: ChatInterfaceProps) {
           query: userMessage,
           conversationHistory: messages.map(m => ({ role: m.role, content: m.content })),
           stream: false,
+          credentials: { provider, apiKey },
         }),
       })
 
@@ -62,7 +85,7 @@ export function ChatInterface({ userId }: ChatInterfaceProps) {
       } else {
         setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${data.error}` }])
       }
-    } catch (error) {
+    } catch {
       setMessages(prev => [...prev, { role: 'assistant', content: 'Failed to get response. Please try again.' }])
     } finally {
       setIsLoading(false)
@@ -72,15 +95,45 @@ export function ChatInterface({ userId }: ChatInterfaceProps) {
   return (
     <div className="flex flex-col h-[600px] bg-white rounded-lg shadow-lg border border-gray-200 overflow-hidden">
       {/* Header */}
-      <div className="p-4 border-b border-gray-200 flex items-center justify-between">
+      <div className="p-4 border-b border-gray-200 flex items-center justify-between gap-2">
         <h2 className="text-xl font-semibold text-gray-800">RAG Chat</h2>
-        <button
-          onClick={() => setShowSources(!showSources)}
-          className="text-sm text-blue-600 hover:text-blue-800"
-        >
-          {showSources ? 'Hide Sources' : 'Show Sources'}
-        </button>
+        <div className="flex items-center gap-2">
+          <select
+            value={provider}
+            onChange={e => handleProviderChange(e.target.value as ProviderName)}
+            className="text-sm border border-gray-300 rounded-lg px-2 py-1 bg-white"
+            aria-label="AI provider"
+          >
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="google">Google</option>
+          </select>
+          <button
+            onClick={() => setShowKeyInput(!showKeyInput)}
+            className="text-sm text-blue-600 hover:text-blue-800 px-2 py-1"
+            title="Set API key"
+          >
+            {apiKey ? '🔑 Key set' : '⚙ Set key'}
+          </button>
+        </div>
       </div>
+
+      {/* API key input (browser-tab-local only) */}
+      {showKeyInput && (
+        <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
+          <label className="block text-sm text-gray-600 mb-1">
+            {provider} API key — stored only in this browser tab (sessionStorage), sent with each chat request:
+          </label>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={e => handleApiKeyChange(e.target.value)}
+            placeholder="sk-..."
+            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            autoComplete="off"
+          />
+        </div>
+      )}
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -103,28 +156,12 @@ export function ChatInterface({ userId }: ChatInterfaceProps) {
         {isLoading && (
           <div className="flex justify-start">
             <div className="bg-gray-100 text-gray-800 px-4 py-2 rounded-2xl rounded-bl-none animate-pulse">
-              <span className="loading loading-dots loading-lg"></span>
+              Thinking…
             </div>
           </div>
         )}
         <div ref={messagesEndRef} />
       </div>
-
-      {/* Sources Panel */}
-      {showSources && sources.length > 0 && (
-        <div className="border-t border-gray-200 p-4 max-h-64 overflow-y-auto bg-gray-50">
-          <h3 className="font-medium text-gray-700 mb-2">Sources</h3>
-          {sources.map((source, index) => (
-            <div key={index} className="mb-3 p-3 bg-white rounded border border-gray-200">
-              <div className="flex justify-between text-sm mb-1">
-                <span className="font-medium">Source {index + 1}</span>
-                <span className="text-gray-500">Score: {source.score.toFixed(3)}</span>
-              </div>
-              <p className="text-sm text-gray-600 line-clamp-3">{source.content}</p>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Input */}
       <form onSubmit={handleSubmit} className="p-4 border-t border-gray-200">

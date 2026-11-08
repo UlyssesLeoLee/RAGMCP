@@ -3,34 +3,25 @@ import Google from "next-auth/providers/google"
 import { UpstashRedisAdapter } from "@auth/upstash-redis-adapter"
 import { Redis } from "@upstash/redis"
 
-const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_URL!,
-  token: process.env.UPSTASH_REDIS_TOKEN!,
-})
+// Single-user personal RAG: only the owner may sign in.
+export const OWNER_EMAIL = "lidian727@gmail.com"
 
-const ADMIN_EMAIL = "lidian727@gmail.com"
-const AUTHORIZED_USERS_KEY = "ragmcp:authorized_users"
+// Redis is created lazily so that a missing/placeholder env value does not
+// break the production build; sessions only work at runtime with real values.
+let redisClient: Redis | null = null
 
-async function isUserAuthorized(email: string): Promise<boolean> {
-  if (email === ADMIN_EMAIL) return true
-  const authorizedUsers = await redis.smembers(AUTHORIZED_USERS_KEY)
-  return authorizedUsers.includes(email)
-}
-
-async function addAuthorizedUser(email: string): Promise<void> {
-  await redis.sadd(AUTHORIZED_USERS_KEY, email)
-}
-
-async function removeAuthorizedUser(email: string): Promise<void> {
-  await redis.srem(AUTHORIZED_USERS_KEY, email)
-}
-
-async function getAuthorizedUsers(): Promise<string[]> {
-  return redis.smembers(AUTHORIZED_USERS_KEY)
+function getRedis(): Redis {
+  if (!redisClient) {
+    redisClient = new Redis({
+      url: process.env.UPSTASH_REDIS_URL!,
+      token: process.env.UPSTASH_REDIS_TOKEN!,
+    })
+  }
+  return redisClient
 }
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  adapter: UpstashRedisAdapter(redis),
+  adapter: UpstashRedisAdapter(getRedis()),
   providers: [
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID!,
@@ -38,13 +29,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     }),
   ],
   callbacks: {
-    async signIn({ user, account, profile }) {
-      // Only allow admin and authorized users
-      if (!user.email) return false
-      return isUserAuthorized(user.email)
+    async signIn({ user }) {
+      // Owner-only: reject every other Google account.
+      return user.email === OWNER_EMAIL
     },
     async session({ session, user }) {
-      if (session.user) {
+      if (session.user && user) {
         session.user.id = user.id
       }
       return session
@@ -56,5 +46,3 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   trustHost: true,
 })
-
-export { isUserAuthorized, addAuthorizedUser, removeAuthorizedUser, getAuthorizedUsers, ADMIN_EMAIL }
