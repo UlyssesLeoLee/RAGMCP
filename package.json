@@ -1,6 +1,6 @@
 {
   "name": "ragmcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -9,16 +9,12 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@ai-sdk/google": "^4.0.111",
-    "@ai-sdk/openai": "^4.0.108",
     "@anthropic-ai/sdk": "^1.5.0",
     "@auth/upstash-redis-adapter": "^2.11.3",
     "@google/generative-ai": "^0.24.1",
-    "@pinecone-database/pinecone": "^9.1.0",
     "@types/uuid": "^10.0.0",
     "@upstash/redis": "^1.41.0",
     "@upstash/vector": "^1.2.3",
-    "ai": "^7.0.162",
     "next": "16.4.5",
     "next-auth": "^5.0.0-beta.32",
     "openai": "^7.50.0",

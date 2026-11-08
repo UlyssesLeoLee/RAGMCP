@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDefaultRAGService } from '@/lib/rag/service';
-import { auth } from '@/lib/auth';
+import { RAGService } from '@/lib/rag/service';
+import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { z } from 'zod';
 
 const ChatSchema = z.object({
@@ -15,10 +15,16 @@ const ChatSchema = z.object({
   filter: z.record(z.string(), z.unknown()).optional(),
   systemPrompt: z.string().optional(),
   stream: z.boolean().optional(),
+  /**
+   * Caller-supplied AI credentials. The server holds no AI keys: every chat
+   * request must bring its own. Values are used in-memory for this request
+   * only and are never logged or echoed back.
+   */
+  credentials: z.object({
+    provider: z.enum(['openai', 'anthropic', 'google']),
+    apiKey: z.string().min(1),
+  }),
   config: z.object({
-    vectorProvider: z.enum(['upstash', 'pinecone']).optional(),
-    aiProvider: z.enum(['openai', 'anthropic', 'google']).optional(),
-    embeddingProvider: z.enum(['openai', 'anthropic', 'google']).optional(),
     topK: z.number().optional(),
     temperature: z.number().optional(),
     maxTokens: z.number().optional(),
@@ -26,25 +32,32 @@ const ChatSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  try {
-    const session = await auth();
-    const userId = session?.user?.id || session?.user?.email || 'anonymous';
+  const gate = await requireOwner(request);
+  if (!gate.ok) {
+    return NextResponse.json({ success: false, error: gate.error }, { status: gate.status });
+  }
 
+  try {
     const body = await request.json();
     const parsed = ChatSchema.safeParse(body);
 
     if (!parsed.success) {
+      // safeIssues strips submitted values so the caller's apiKey is never echoed.
       return NextResponse.json(
-        { success: false, error: 'Invalid request', details: parsed.error.issues },
+        { success: false, error: 'Invalid request', details: safeIssues(parsed.error.issues) },
         { status: 400 }
       );
     }
 
-    const config = { ...parsed.data.config, userId };
-    const ragService = getDefaultRAGService(config);
+    const ragService = new RAGService({
+      aiProvider: parsed.data.credentials.provider,
+      apiKey: parsed.data.credentials.apiKey,
+      topK: parsed.data.config?.topK,
+      temperature: parsed.data.config?.temperature,
+      maxTokens: parsed.data.config?.maxTokens,
+    });
 
     if (parsed.data.stream) {
-      // Return streaming response
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         async start(controller) {
@@ -61,7 +74,9 @@ export async function POST(request: NextRequest) {
             controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             controller.close();
           } catch (error) {
-            console.error('Chat stream error:', error);
+            // Never log the raw SDK error: upstream 401 messages can embed
+            // parts of the caller's API key.
+            console.error('Chat stream error:', error instanceof Error ? error.name : 'unknown');
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: 'Internal server error' })}\n\n`));
             controller.close();
           }
@@ -75,20 +90,19 @@ export async function POST(request: NextRequest) {
           'Connection': 'keep-alive',
         },
       });
-    } else {
-      // Return regular response
-      const response = await ragService.chat({
-        query: parsed.data.query,
-        conversationHistory: parsed.data.conversationHistory,
-        topK: parsed.data.topK,
-        filter: parsed.data.filter,
-        systemPrompt: parsed.data.systemPrompt,
-      });
-
-      return NextResponse.json({ success: true, data: { content: response } });
     }
+
+    const response = await ragService.chat({
+      query: parsed.data.query,
+      conversationHistory: parsed.data.conversationHistory,
+      topK: parsed.data.topK,
+      filter: parsed.data.filter,
+      systemPrompt: parsed.data.systemPrompt,
+    });
+
+    return NextResponse.json({ success: true, data: { content: response } });
   } catch (error) {
-    console.error('Chat error:', error);
+    console.error('Chat error:', error instanceof Error ? error.name : 'unknown');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }

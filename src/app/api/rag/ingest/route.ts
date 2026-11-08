@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDefaultRAGService } from '@/lib/rag/service';
-import { auth } from '@/lib/auth';
+import { RAGService } from '@/lib/rag/service';
+import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { z } from 'zod';
 
 const IngestSchema = z.object({
@@ -8,33 +8,27 @@ const IngestSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
   sourceType: z.enum(['text', 'markdown', 'json', 'conversation']).optional(),
   documentId: z.string().optional(),
-  config: z.object({
-    vectorProvider: z.enum(['upstash', 'pinecone']).optional(),
-    aiProvider: z.enum(['openai', 'anthropic', 'google']).optional(),
-    embeddingProvider: z.enum(['openai', 'anthropic', 'google']).optional(),
-    topK: z.number().optional(),
-    temperature: z.number().optional(),
-    maxTokens: z.number().optional(),
-  }).optional(),
 });
 
 export async function POST(request: NextRequest) {
-  try {
-    const session = await auth();
-    const userId = session?.user?.id || session?.user?.email || 'anonymous';
+  const gate = await requireOwner(request);
+  if (!gate.ok) {
+    return NextResponse.json({ success: false, error: gate.error }, { status: gate.status });
+  }
 
+  try {
     const body = await request.json();
     const parsed = IngestSchema.safeParse(body);
 
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: 'Invalid request', details: parsed.error.issues },
+        { success: false, error: 'Invalid request', details: safeIssues(parsed.error.issues) },
         { status: 400 }
       );
     }
 
-    const config = { ...parsed.data.config, userId };
-    const ragService = getDefaultRAGService(config);
+    // Embeddings are produced by Upstash's built-in model — no AI key needed.
+    const ragService = new RAGService();
     const result = await ragService.ingest({
       content: parsed.data.content,
       metadata: parsed.data.metadata,
@@ -44,7 +38,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
-    console.error('Ingest error:', error);
+    console.error('Ingest error:', error instanceof Error ? error.name : 'unknown');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
       { status: 500 }

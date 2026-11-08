@@ -1,35 +1,29 @@
 export const config = {
-  // Vector database providers
+  // Vector database: Upstash Vector with built-in embedding model (BAAI/bge-m3).
+  // Ingest/search send raw text (`data`) and Upstash embeds server-side —
+  // no AI key is needed for embeddings.
   vector: {
     upstash: {
       url: process.env.UPSTASH_VECTOR_URL,
       token: process.env.UPSTASH_VECTOR_TOKEN,
     },
-    pinecone: {
-      apiKey: process.env.PINECONE_API_KEY,
-      indexName: process.env.PINECONE_INDEX_NAME || 'ragmcp',
-      environment: process.env.PINECONE_ENVIRONMENT,
-    },
   },
-  // Redis for caching/session
+  // Redis for auth sessions
   redis: {
     url: process.env.UPSTASH_REDIS_URL,
     token: process.env.UPSTASH_REDIS_TOKEN,
   },
-  // AI Providers
+  // AI chat providers. API keys are supplied per-request by the caller
+  // (request body `credentials`); there are no server-side AI keys.
   ai: {
     openai: {
-      apiKey: process.env.OPENAI_API_KEY,
-      embeddingModel: 'text-embedding-3-small',
       chatModel: 'gpt-4o-mini',
     },
     anthropic: {
-      apiKey: process.env.ANTHROPIC_API_KEY,
-      chatModel: 'claude-3-5-sonnet-20241022',
+      chatModel: 'claude-sonnet-5-5',
     },
     google: {
-      apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
-      chatModel: 'gemini-1.5-pro',
+      chatModel: 'gemini-3.8-flash',
     },
   },
   // Application settings
@@ -42,5 +36,4 @@ export const config = {
   },
 } as const;
 
-export type VectorProvider = 'upstash' | 'pinecone';
 export type AIProvider = 'openai' | 'anthropic' | 'google';
