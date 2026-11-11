@@ -6,22 +6,37 @@ import { Redis } from "@upstash/redis"
 // Single-user personal RAG: only the owner may sign in.
 export const OWNER_EMAIL = "lidian727@gmail.com"
 
-// Redis is created lazily so that a missing/placeholder env value does not
-// break the production build; sessions only work at runtime with real values.
+// The Redis client must NOT be constructed at module-load time: `new Redis()`
+// validates its URL eagerly and would break `next build` whenever the env
+// vars are missing or still placeholders (Vercel collects route data at build
+// time). Instead the adapter receives a lazy proxy that builds the real
+// client on first use, so auth only touches Redis at runtime.
 let redisClient: Redis | null = null
 
 function getRedis(): Redis {
   if (!redisClient) {
-    redisClient = new Redis({
-      url: process.env.UPSTASH_REDIS_URL!,
-      token: process.env.UPSTASH_REDIS_TOKEN!,
-    })
+    const url = process.env.UPSTASH_REDIS_URL ?? ""
+    const token = process.env.UPSTASH_REDIS_TOKEN ?? ""
+    if (!url.startsWith("https") || !token) {
+      throw new Error(
+        "UPSTASH_REDIS_URL/UPSTASH_REDIS_TOKEN are not configured (required for web sign-in sessions)."
+      )
+    }
+    redisClient = new Redis({ url, token })
   }
   return redisClient
 }
 
+const lazyRedis = new Proxy({} as Redis, {
+  get(_target, prop) {
+    const real = getRedis() as unknown as Record<PropertyKey, unknown>
+    const value = real[prop]
+    return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(real) : value
+  },
+})
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  adapter: UpstashRedisAdapter(getRedis()),
+  adapter: UpstashRedisAdapter(lazyRedis),
   providers: [
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID!,
