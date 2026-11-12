@@ -21,7 +21,7 @@ const ChatSchema = z.object({
    * only and are never logged or echoed back.
    */
   credentials: z.object({
-    provider: z.enum(['openai', 'anthropic', 'google']),
+    provider: z.enum(['openai', 'anthropic', 'google', 'minimax', 'hermes']),
     apiKey: z.string().min(1),
   }),
   config: z.object({

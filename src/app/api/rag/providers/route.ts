@@ -5,7 +5,7 @@ export async function GET() {
     providers: {
       vector: ['upstash'],
       embedding: ['upstash-builtin (BAAI/bge-m3)'],
-      ai: ['openai', 'anthropic', 'google'],
+      ai: ['openai', 'anthropic', 'google', 'minimax', 'hermes'],
     },
     models: {
       openai: {
@@ -17,10 +17,16 @@ export async function GET() {
       google: {
         chat: ['gemini-3.8-flash', 'gemini-3.1-pro-preview'],
       },
+      minimax: {
+        chat: ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+      },
+      hermes: {
+        chat: ['hermes-agent'],
+      },
     },
     notes: {
       embeddings: 'Handled by the Upstash Vector index (built-in BAAI/bge-m3 model). Ingest and search require no AI API key.',
-      chat: 'Chat requires caller-supplied credentials: { "credentials": { "provider": "...", "apiKey": "***" } }.',
+      chat: 'Chat requires caller-supplied credentials: { "credentials": { "provider": "...", "apiKey": "***" } }. MiniMax and Hermes use OpenAI-compatible endpoints.',
     },
   });
 }

@@ -18,12 +18,21 @@ export const config = {
   ai: {
     openai: {
       chatModel: 'gpt-4o-mini',
+      baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
     },
     anthropic: {
       chatModel: 'claude-sonnet-5-5',
     },
     google: {
       chatModel: 'gemini-3.8-flash',
+    },
+    minimax: {
+      chatModel: 'MiniMax-M3.1-Flash',
+      baseUrl: 'https://api.minimax.io/v1',
+    },
+    hermes: {
+      chatModel: 'hermes-agent',
+      baseUrl: process.env.HERMES_BASE_URL || 'https://api.hermes-ai.net/api/v1',
     },
   },
   // Application settings
@@ -36,4 +45,4 @@ export const config = {
   },
 } as const;
 
-export type AIProvider = 'openai' | 'anthropic' | 'google';
+export type AIProvider = 'openai' | 'anthropic' | 'google' | 'minimax' | 'hermes';

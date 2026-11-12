@@ -45,6 +45,10 @@ export function createAIProvider(provider: AIProvider, apiKey: string): AIProvid
       return new AnthropicProvider(apiKey);
     case 'google':
       return new GoogleProvider(apiKey);
+    case 'minimax':
+      return new MiniMaxProvider(apiKey);
+    case 'hermes':
+      return new HermesProvider(apiKey);
     default:
       throw new Error(`Unknown AI provider: ${provider}`);
   }
@@ -54,7 +58,10 @@ class OpenAIProvider implements AIProviderInterface {
   private client: OpenAI;
 
   constructor(apiKey: string) {
-    this.client = new OpenAI({ apiKey });
+    this.client = new OpenAI({
+      apiKey,
+      baseURL: config.ai.openai.baseUrl,
+    });
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
@@ -159,6 +166,92 @@ class GoogleProvider implements AIProviderInterface {
     for await (const chunk of result.stream) {
       const text = chunk.text();
       if (text) yield text;
+    }
+  }
+}
+
+class MiniMaxProvider implements AIProviderInterface {
+  private client: OpenAI;
+
+  constructor(apiKey: string) {
+    this.client = new OpenAI({
+      apiKey,
+      baseURL: config.ai.minimax.baseUrl,
+    });
+  }
+
+  async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+    const response = await this.client.chat.completions.create({
+      model: config.ai.minimax.chatModel,
+      messages: options.messages,
+      temperature: options.temperature ?? config.app.temperature,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
+      stream: false,
+    });
+    return {
+      content: response.choices[0]?.message?.content || '',
+      usage: response.usage ? {
+        promptTokens: response.usage.prompt_tokens,
+        completionTokens: response.usage.completion_tokens,
+        totalTokens: response.usage.total_tokens,
+      } : undefined,
+    };
+  }
+
+  async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
+    const stream = await this.client.chat.completions.create({
+      model: config.ai.minimax.chatModel,
+      messages: options.messages,
+      temperature: options.temperature ?? config.app.temperature,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
+      stream: true,
+    });
+    for await (const chunk of stream) {
+      const content = chunk.choices[0]?.delta?.content;
+      if (content) yield content;
+    }
+  }
+}
+
+class HermesProvider implements AIProviderInterface {
+  private client: OpenAI;
+
+  constructor(apiKey: string) {
+    this.client = new OpenAI({
+      apiKey,
+      baseURL: config.ai.hermes.baseUrl,
+    });
+  }
+
+  async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+    const response = await this.client.chat.completions.create({
+      model: config.ai.hermes.chatModel,
+      messages: options.messages,
+      temperature: options.temperature ?? config.app.temperature,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
+      stream: false,
+    });
+    return {
+      content: response.choices[0]?.message?.content || '',
+      usage: response.usage ? {
+        promptTokens: response.usage.prompt_tokens,
+        completionTokens: response.usage.completion_tokens,
+        totalTokens: response.usage.total_tokens,
+      } : undefined,
+    };
+  }
+
+  async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
+    const stream = await this.client.chat.completions.create({
+      model: config.ai.hermes.chatModel,
+      messages: options.messages,
+      temperature: options.temperature ?? config.app.temperature,
+      max_tokens: options.maxTokens ?? config.app.maxTokens,
+      stream: true,
+    });
+    for await (const chunk of stream) {
+      const content = chunk.choices[0]?.delta?.content;
+      if (content) yield content;
     }
   }
 }
