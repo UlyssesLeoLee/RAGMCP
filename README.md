@@ -2,7 +2,7 @@
 
 A personal RAG (Retrieval-Augmented Generation) service deployed on Vercel that bridges memories across AI providers. It ingests your documents, vectorizes them with Upstash Vector's **built-in embedding model** (`BAAI/bge-m3`), and exposes a universal context API that any AI program can call.
 
-**Single-user by design**: only the owner (`lidian727@gmail.com`) can sign in. There is no multi-tenancy, no user invitation, and no admin panel.
+**Single-user by design**: only the owner (`ulysses@sayatelier.com`) can sign in. There is no multi-tenancy, no user invitation, and no admin panel.
 
 **Bring-your-own AI key**: the server stores **no AI provider keys**. Chat callers pass their own key per request; ingest and search need no AI key at all.
 
@@ -62,7 +62,7 @@ Open <http://localhost:3000> and sign in with the owner Google account.
 
 All `/api/rag/*` endpoints (except `GET /api/rag/providers`, which is a static list) accept **exactly one** of:
 
-1. **Owner web session** — sign in with Google as `lidian727@gmail.com`. Any other account is rejected at the OAuth callback.
+1. **Owner web session** — sign in with Google as `ulysses@sayatelier.com`. Any other account is rejected at the OAuth callback.
 2. **Bearer token** — `Authorization: Bearer <RAG_API_TOKEN>` for programmatic callers.
 
 Anything else returns `401`. If `RAG_API_TOKEN` is unset, empty, shorter than 32 characters, or still a `CHANGE_ME…` placeholder, Bearer auth is rejected (fail-closed).
@@ -261,7 +261,7 @@ RAG_API_TOKEN=***        # openssl rand -hex 32
 ### Google Cloud Console Setup
 
 1. Go to [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials)
-2. Configure the OAuth consent screen (External; add `lidian727@gmail.com` as a test user)
+2. Configure the OAuth consent screen — **User Type: Internal** (owner is a `@sayatelier.com` Workspace account; Internal restricts sign-in to that organization, so no test users are needed)
 3. Create an **OAuth client ID** of type **Web application**
 4. Authorized redirect URI: `https://vercel-rag-gateway.vercel.app/api/auth/callback/google`
 
@@ -307,7 +307,7 @@ src/
 
 ## Security & Privacy
 
-- **Owner-only**: Google sign-in is restricted to `lidian727@gmail.com`; all other accounts are rejected.
+- **Owner-only**: Google sign-in is restricted to `ulysses@sayatelier.com`; all other accounts are rejected.
 - **Fail-closed API auth**: unauthenticated requests to `/api/rag/*` always get `401` (no anonymous fallback); placeholder/short `RAG_API_TOKEN` values are rejected.
 - **Constant-time token compare**: Bearer tokens are SHA-256 hashed and compared with `crypto.timingSafeEqual`.
 - **No server-side AI keys**: chat keys come per-request from the caller, are used in memory only, and are never logged (server logs record error names only) or echoed (validation errors are redacted).
