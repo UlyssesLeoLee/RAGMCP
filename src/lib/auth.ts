@@ -4,7 +4,7 @@ import { UpstashRedisAdapter } from "@auth/upstash-redis-adapter"
 import { Redis } from "@upstash/redis"
 
 // Single-user personal RAG: only the owner may sign in.
-export const OWNER_EMAIL = "lidian727@gmail.com"
+export const OWNER_EMAIL = "ulysses@sayatelier.com"
 
 // The Redis client must NOT be constructed at module-load time: `new Redis()`
 // validates its URL eagerly and would break `next build` whenever the env
