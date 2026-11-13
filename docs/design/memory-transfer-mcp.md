@@ -1,8 +1,16 @@
 # 记忆传输与 MCP 集成设计（Memory Transfer & MCP Integration Design）
 
-状态：**v3 — 落实 Opus 复审意见 R1/R2 + 新需求 N1（跨机同步导出）/ N2（提示词采集开关），请复审 N1/N2 两节**
-分支：agent/qwen3-8/ulys-279（v1=`3924a29`，v2=`e651333`，v3=本文件）
+状态：**v3.1 — Opus v3 复审（N1/N2 有条件通过）的 M1–M3 + R1 附注已并入，P1 开工基准**
+分支：agent/qwen3-8/ulys-279（v1=`3924a29`，v2=`e651333`，v3=`578fda5`，v3.1=本文件）
 关联 issue：ULYS-279
+
+> **v3.1 修订摘要**（Opus M1–M3 为 P1 数据模型必改项，已全部落实；M4–M7 属 P2/P4，已在对应章节预标注，开工前落实）：
+> - M1：sourceId 字符集**禁止 `:`**（改 `^[a-z][a-z0-9-]{0,63}$`，custom 来源用 `custom-foo` 写法）；导出按 `metadata.source` 兜底过滤；前缀分页扫描用 `index.range({prefix, cursor, limit})`（`fetch({prefix})` 不分页，弃用）
+> - M2：`originalText` 不放 chunk-0 metadata（单向量 metadata 总量超限风险 + 撑大检索响应）。改为 **chunker 返回原文偏移量，每 chunk 的 metadata 存不重叠原文切片 `origSlice`**，按 chunkIndex 拼接即字节级还原；总量 = 原文一份，均摊到 n 个向量
+> - M3：旧向量（无前缀 id、无原文切片）**P1 一次性迁移**（全量 range → 按 metadata.source 重算新 id → upsert → 删旧 id），代码中不留永久 legacy 分支
+> - R1 附注：重新 upsert 前先 `delete({ prefix: "${sourceId}:${docId}-chunk-" })`，防 chunker 参数变化留下孤儿 chunk
+> - M5（提前落实，影响 P1 工具面）：**删除 `export_memories` MCP 工具**——任何 OAuth 网页连接器都能分页拉全库（含 N2 采集的提示词），是注入攻击的理想目标；导出仅走 REST/CLI（静态 Bearer）。未来如需要，单独 `rag:export` scope 且默认不授予 OAuth 客户端
+> - M4/M6/M7：§5.4/§5.5/§11 已按意见标注调整点，P2/P4 开工前落实；M4 的同步目标语义 (a)/(b)/(c) 已请用户确认，P2 先只做 REST export（备份/迁移低成本项）
 
 > **v3 修订摘要**（改动处正文标注 `[v3-R#]` / `[v3-N#]`）：
 > - R1：去重 fetch 按**全部 chunk id**（`${docId}-chunk-${i}`）分页查询；**仅当 document 的所有 chunk 均已存在**才判重跳过，否则整 document 重新 upsert（幂等补洞）；"最早 ts"措辞改为"保留首次写入的 ts"
@@ -161,7 +169,7 @@ sequenceDiagram
 
 README 提供每平台逐条粘贴配置；Web UI「接入管理」页见 §10。
 
-### 4.4 MCP 工具清单 `[v3 增 export_memories]`
+### 4.4 MCP 工具清单 `[v3.1-M5：删除 export_memories]`
 
 | 工具 | 用途 | 关键入参 | 注解 |
 |------|------|----------|------|
@@ -169,10 +177,11 @@ README 提供每平台逐条粘贴配置；Web UI「接入管理」页见 §10�
 | `add_memory` | 写入单条 | `content`, `source?`, `ts?`, `metadata?` | `idempotentHint` |
 | `list_memories` | 分页浏览 | `limit?`, `cursor?`, `prefix?`, `timeRange?` | `readOnlyHint` |
 | `transfer_memories` | 手动/代理传输（G3） | §6.1 | MCP schema **无 replace**（传入 400）`[v2-建议3]` |
-| `export_memories` | **分页导出条目（G5）** `[v3-N1]` | `source?`, `timeRange?`, `cursor?`, `limit?(≤200)` | `readOnlyHint`；返回 items（TransferRequest 同构）+ nextCursor |
 | `get_transfer_schedule` | 查看调度（G2） | `sourceId?` | `readOnlyHint` |
 | `set_transfer_schedule` | 设置调度 | §6.3 | `destructiveHint: true` |
 | `get_pending_transfers` | 到期欠账（§6.4） | — | `readOnlyHint` |
+
+**`export_memories` 不做 MCP 工具** `[v3.1-M5]`：任何通过 OAuth 接入的网页连接器都能借它分页拉出全部记忆（含 N2 采集的全部提示词），是提示词注入的理想目标。导出仅走 REST/CLI（静态 Bearer）。未来如确有跨实例代理搬运需求，必须以单独 scope `rag:export` 实现且默认不授予 OAuth 客户端。
 
 工具输入 zod 校验；错误不回显入参值（`safeIssues` 原则）。`initialize` server instructions 附提示："call get_pending_transfers periodically; if the user has enabled prompt capture for this source, send their prompts via transfer_memories with channel=prompt-capture"（网页端 N2 的降级路径，§5.5）。
 
@@ -194,45 +203,58 @@ README 提供每平台逐条粘贴配置；Web UI「接入管理」页见 §10�
 
 `pullConnector` 接口签名预留（`fetchItems(sourceId, range)` 返回 items）；本期无实现（无可合规调用端点）。未来官方 API 出现时 opt-in 加入，届时再评估真后台调度。
 
-### 5.4 通道 D：跨机同步（导出 → 另一台机器导入）`[v3-N1 新增]`
+### 5.4 通道 D：跨机同步（导出 → 另一台机器导入）`[v3-N1][v3.1-M1/M2/M4/M6 修订]`
 
 用户需求："提取特定平台记忆到其他电脑的功能，同步记忆用"。
 
-**导出格式（Export Bundle）**：JSONL，每行一个条目，与 TransferRequest items 完全同构（导出文件可直接作为导入请求体）：
+**导出格式（Export Bundle）**：JSONL，首行 manifest + 每行一个条目，条目与 TransferRequest items 同构，**并携带 `tsMissing` 与 `redacted` 标志** `[v3.1-M6]`（否则 `tsMissing=true` 的条目重导入时接收时间会被误当成真实时间戳）：
 
 ```jsonc
 {"v":1,"exportedAt":"2026-11-13T12:00:00Z","source":"chatgpt","rangeFrom":1730419200000,"rangeTo":1731484800000}   // 首行 manifest
-{"source":"chatgpt","role":"user","content":"<原文>","ts":1731484800000,"nativeId":"msg_123"}                        // 后续每行一个条目
+{"source":"chatgpt","role":"user","content":"<原文>","ts":1731484800000,"nativeId":"msg_123","tsMissing":false,"redacted":false}
 ```
 
-**三个导出入口**（同一生成器 `src/lib/transfer/export.ts`）：
+**导出入口两个**（同一生成器 `src/lib/transfer/export.ts`）`[v3.1-M5：删除 MCP 工具]`：
 
 1. **REST**：`GET /api/rag/memories/export?source=chatgpt&from=<epochMs>&to=<epochMs>&cursor=`（Owner 认证；`Content-Type: application/x-ndjson` 流式响应；分页 cursor 防超时）；
-2. **MCP**：`export_memories`（§4.4，分页返回，便于代理跨实例搬运）；
-3. **CLI 一行命令**（README 提供）：
+2. **CLI**：导出一行 curl（README 提供），导入配套脚本 `scripts/import-bundle.mjs` `[v3.1-M6]`：读取 `.jsonl`，跳过 manifest 行，按 ≤500 条且 <4MB 分批 `POST /api/rag/transfers`，幂等可重跑：
    ```bash
+   # 导出（机器 A）
    curl -sH "Authorization: Bearer $TOKEN" \
      "$RAG/rag/memories/export?source=chatgpt&from=1730419200000" > chatgpt-memories.jsonl
+   # 导入（机器 B / 另一实例）
+   node scripts/import-bundle.mjs --url "$RAG" --token-env TOKEN chatgpt-memories.jsonl
    ```
+   Web UI「导入导出文件」也接受 `.jsonl` bundle（与平台 zip 共用浏览器端解析入口）。**确定性 ID 保证跨机重复导入幂等**。
 
-**导入端**：另一台机器/实例把 JSONL 喂给 `POST /api/rag/transfers`（逐行 = items 批量）或 Web UI「导入导出文件」（同一解析器识别 `.jsonl` bundle 与平台 zip 两种输入）。**确定性 ID 保证跨机重复导入幂等**（同一条目在任何实例得到同一 docId）。
-
-**实现关键：来源前缀 id** `[v3-N1，影响 P1 数据模型]`：Upstash `range` 只支持 id 前缀扫描、不支持 filter 扫描，故 P1 起向量 id 定为：
+**实现关键 1：来源前缀 id + 严格 sourceId 字符集** `[v3-N1][v3.1-M1]`：
 
 ```
 vectorId = ${sourceId}:${dedupKey}-chunk-${i}
 ```
 
-按来源导出 = 一次前缀扫描（`fetch({ prefix: "chatgpt:" })` 分页），不用全库扫再过滤；`custom:<name>` 来源的 `:` 在 id 中合法。**此格式必须 P1 落地**，等写入数据后再改需要迁移。
+- Upstash 只有 id 前缀扫描（`range({prefix})`）能高效按来源圈定数据，所以 id 带来源前缀，且**必须 P1 落地**（写入数据后再改需迁移，见 M3）；
+- **sourceId 禁止包含 `:`**：字符集收紧为 `^[a-z][a-z0-9-]{0,63}$`（v3 的 `[a-z0-9:-]` 会让 `custom:` 前缀扫描串进 `custom:foo:` 的数据，`delete({prefix})` 同理误删）。custom 来源用 `custom-foo` 连字符写法；
+- 前缀分页扫描用 **`index.range({ prefix, cursor, limit, includeMetadata, includeData })`**（现有 `store.ts#list` 同款；`fetch({prefix})` 不分页，弃用）；
+- 导出侧再按 `metadata.source === sourceId` **兜底过滤**，双保险。
 
-**原文无损还原** `[v3-N1]`：现有 chunker（`chunkText`）做 `.trim()` 且断点随句界浮动（`start = end - chunkOverlap` 后再次找句界），**overlap 长度不可逆推，拼接 chunk 无法还原原文**。方案：**chunk-0 的 metadata 增加 `originalText` 字段存条目原文**（一消息一 document 的粒度下原文 ≤100KB，可承受；Upstash metadata 单值上限 40KB 的约束在实现时验证，超限则存 `originalTextRef` 指向按 8KB 分片的多字段 `originalText_1..n`）。导出时取 chunk-0 的 `originalText`，**字节级无损**。chunk 仅用于向量检索，不承担还原职责。
+**实现关键 2：原文无损还原 = 按 chunk 存不重叠原文切片 `origSlice`** `[v3.1-M2，替代 v3 的 chunk-0 originalText 方案]`：
 
-**开放问题（实现前需用户确认）**：「同步到其他电脑」的目标形态是——
-- (a) 另一台机器上**自部署的 RAGMCP 实例**（导入后仍走本套 API/UI）：本设计已完整覆盖；
-- (b) 另一台机器上的**本地 AI 客户端自身记忆文件**（如 Claude Code 的 memory 目录、Hermes 的 MEMORY.md）：需要为每种客户端写"落地写入器"（格式/去重/位置各异），作为 P4 后的独立扩展，不在本期范围。
-默认按 (a) 实现；(b) 待确认后排期。
+- v3 方案（chunk-0 metadata 存全文）有两个问题：Upstash metadata 上限按**单向量 metadata 总大小**计（100KB 原文放 chunk-0 大概率超限，分片字段同在一个向量里也无济于事，具体数值 P1 实测）；且 chunk-0 每次检索都返回，`search_memories` 响应被大段原文撑大；
+- **新方案**：chunker 升级为返回每个 chunk 的**原文偏移量**（`{ text, origStart, origEnd }`，切片不重叠、覆盖完整原文），第 i 个 chunk 的 metadata 存 `origSlice = original.slice(origStart_i, origEnd_i)`。所有切片按 `chunkIndex` 顺序拼接 = 原文**字节级还原**；每个向量只背 ~1/n 的原文，总量等于原文一份，不触单向量上限；
+- 检索路径（`search_memories` / `POST /api/rag/search`）默认**不返回** `origSlice`（裁剪响应）；导出与 `list_memories?includeOriginal=true` 才取；
+- 现有 `chunkText/chunkMarkdown` 的 trim 与句界浮动逻辑保留用于向量文本，但偏移量以**原始字符串**为准记录。
 
-### 5.5 通道 E：提示词自动采集（capturePrompts 开关）`[v3-N2 新增]`
+**实现关键 3：旧向量一次性迁移（M3）**：现存向量（无前缀 id、无 origSlice）在 P1 用一次性脚本迁移：全量 `range` 扫描 → 按 `metadata.source` + 原 dedup 输入重算新 id → 补齐 origSlice（旧数据无原文的以 chunk 拼接近似并打 `lossyMigration=true`）→ upsert 新 id → 删除旧 id。迁移后全库只有一种 id 格式，**代码不留永久 legacy 分支**。当前数据量小（个人库），迁移成本可忽略。
+
+**开放问题（M4，已请用户确认，P2 开工前落定）**：「同步到其他电脑」的目标形态——
+- **(c)** 另一台电脑的 AI 客户端**接入同一个 RAGMCP 实例**（Vercel 部署天然是单一实例），按平台检索/使用记忆：**零开发**，写接入说明即可。这可能是用户最想要的形态；
+- **(a)** 导出文件导入**另一套独立部署的 RAGMCP**：本节 export/import 已覆盖；
+- **(b)** 写进另一台电脑上**客户端自身的本地记忆文件**（如 Claude Code memory 目录、Hermes MEMORY.md）：需逐客户端开发"落地写入器"，待用户点名客户端后排期。
+
+**P2 范围裁定** `[v3.1-M4]`：无论用户选哪种，REST export + `import-bundle.mjs` 都做（备份/迁移/审计的公共底座，成本低）；(b) 的写入器与 (c) 的说明文档等确认后追加。
+
+### 5.5 通道 E：提示词自动采集（capturePrompts 开关）`[v3-N2][v3.1-M7 修订]`
 
 用户需求："要一个开关，打开后可以把用户所有提示词作为记忆管理，上传逻辑和其他一样"。
 
@@ -240,31 +262,44 @@ vectorId = ${sourceId}:${dedupKey}-chunk-${i}
 
 | 客户端 | 采集机制 | 完整度 |
 |--------|----------|--------|
-| Claude Code | `UserPromptSubmit` hook 脚本（P4 提供），无条件 POST 到 `/api/rag/transfers`（channel=prompt-capture，Bearer） | ✅ 全量 |
+| Claude Code | `UserPromptSubmit` hook 脚本（P4 提供），后台 POST 到 `/api/rag/transfers`（channel=prompt-capture，scoped token） | ✅ 全量 |
 | Hermes Agent | 会话钩子/pre-tool 拦截脚本（P4 提供） | ✅ 全量 |
 | Gemini CLI | 如支持 prompt hook 则同上（P4 调研） | ⚠️ |
-| 网页端（claude.ai/ChatGPT/Gemini） | server instructions 引导代理在每次响应时调 `transfer_memories`（channel=prompt-capture）主动推 | ⚠️ 尽力而为，不保证完整 |
+| 网页端（claude.ai/ChatGPT/Gemini） | **推荐路径 = 通道 B**：官方导出 zip 含全部用户消息与真实时间戳，导入时按 `role=user` 过滤即是"网页端提示词采集" `[v3.1-M7.8]` | ✅（手动、批量） |
+
+`[v3.1-M7.8]` v3 设想的"server instructions 引导网页端代理每轮调 transfer_memories"**降级为可选项且不推荐**：每轮多一次需用户批准的工具调用、代理不感知开关状态，实际可靠性很低。网页端提示词的完整来源就是官方导出（通道 B）。
 
 **开关语义（服务端裁决）** `[v3-N2]`：
 
 - 每来源配置 `capturePrompts: boolean`，存 `ragmcp:transfer:source:{id}`，随 `set_transfer_schedule`（扩展字段）或独立 `PATCH /api/rag/transfers/capture` 修改，UI 开关一键切换；
-- **hook 脚本常驻、无条件上报**：开关关闭时服务端直接丢弃，返回 `202 {status:"ignored"}`——切换开关不需要动任何客户端机器；
-- 开关打开时走**同一个 TransferExecutor**（channel=prompt-capture），与普通传输完全一致：确定性 ID、区间语义（capture 固定 incremental）、Run 日志、水位线。
+- **hook 脚本常驻**：开关关闭时服务端直接丢弃并返回 `202 {status:"ignored"}`——切换开关不需要动任何客户端机器；
+- **hook 本地优化** `[v3.1-M7.4]`：hook 脚本本地缓存开关状态（`GET /api/rag/transfers/capture?source=` 每 5 分钟一次），关闭期间**不发送**（关闭时原文不出网，即使可能含密钥）；本地也执行同一套脱敏正则再发送。服务端仍是最终裁决；
+- 开关打开时走**同一个 TransferExecutor**（channel=prompt-capture）：确定性 ID、Run 记录、脱敏与普通传输完全一致（"上传逻辑和其他一样"）。
 
-**条目形态与保护**：
+**hook 工程约束** `[v3.1-M7.1/M7.2]`：
+
+- Claude Code `UserPromptSubmit` hook 是**同步执行**的，Vercel 冷启动 1–3s 会卡住每次提交 → 脚本必须**后台发送、立即返回**（fire-and-forget，超时 ≤2s，失败直接丢弃），**stdout 必须零输出**（exit 0 时 stdout 会被注入对话上下文），exit 0；
+- hook 输入只有 `session_id` / `prompt` / `transcript_path` / `cwd` 等字段，**没有 turnIndex** → `nativeId = ${session_id}:${clientTsMs}`（客户端毫秒时间戳），同时把 `ts` 一并上报（避免 tsMissing）。
+
+**hook 凭证：scoped capture token** `[v3.1-M7.3]`：hook **不使用全权限 `RAG_API_TOKEN`**（每台机器放一个能读/导出全部记忆的 token 风险过大）。UI「接入管理」按机器签发 **只能写 prompt-capture 的 scoped token**（`scope: capture:<sourceId>`，存哈希、可单独吊销，复用 OAuth token 的 Redis 存储模式 `ragmcp:token:<sha256>`）。`requireOwner` 扩展为三态：owner token / session / scoped capture token（仅允许 `POST /api/rag/transfers` 且 channel=prompt-capture 且 source 匹配）。
+
+**条目形态**：
 
 ```jsonc
-{ "source": "claude-code",            // hook 所属来源
+{ "source": "claude-code",             // hook 所属来源
   "role": "user",
-  "content": "<用户提示词原文(脱敏后)>",
-  "nativeId": "sess_abc:42" }         // sessionId:turnIndex —— 防止同内容提示被确定性 ID 误合并
+  "content": "<提示词原文(本地+服务端双重脱敏)>",
+  "ts": 1731495600123,                 // 客户端时间戳 [v3.1-M7.2]
+  "nativeId": "sess_abc:1731495600123" }  // session_id:clientTsMs
 ```
 
-1. **密钥脱敏（写入前，服务端强制）**：正则匹配并替换常见凭据形态——`sk-前缀（OpenAI 系）`、`ghp_前缀（GitHub）`、`AKIA前缀（AWS Access Key）`、`xox* 前缀（Slack）`、HTTP Bearer 认证头里的 token、PEM 私钥块（BEGIN/END PRIVATE KEY） 等——为 `[REDACTED:type]`；脱敏在 chunk 之前执行，正则集在 P4 完善并可配置；
-2. **最小长度阈值**：`content.trim().length < 8` 丢弃（"继续"/"ok" 类噪音），计入 `skippedShort`；
-3. **独立限流桶**：prompt-capture 是高频通道，单独 60 次/分/来源（与手动 10 次/分、导入 120 次/时互不挤占）；超限 429+Retry-After，hook 脚本侧做本地丢弃（不排队重试，避免堆积）；
-4. **UI 状态**：来源行显示「采集：开/关」开关 + 最近一次采集时间（来自该来源最新 prompt-capture Run）；
-5. **MCP 侧**：`transfer_memories` 允许 `channel=prompt-capture` 语义（网页端代理主动推的路径），但开关关闭同样服务端裁决丢弃——**开关永远由服务端说了算**。
+**保护措施**：
+
+1. **密钥脱敏（对所有 channel 生效，不只 capture）** `[v3.1-M7.7]`：服务端写入前强制脱敏——OpenAI 系 `sk-` 前缀、GitHub `ghp_`、AWS `AKIA`、Slack `xox*`、JWT（`eyJ...`三段式）、Google `AIza`、`password=`/`api_key=` 类赋值、HTTP Bearer 头、PEM 私钥块 → `[REDACTED:type]`；hook 本地先做一遍（同一正则集共享模块）。**dedupKey 用脱敏后的文本计算**（否则同一提示带不同 key 会裂成多条）。`redacted=true` 记入 metadata；
+2. **最小长度阈值（CJK 加权）** `[v3.1-M7.6]`：`trim().length < 8` 对中文不合理（"部署到生产环境"=7 字会被丢）。改为加权长度：CJK 字符计 2、其他计 1，阈值 8（≈4 个汉字）；再配停用词表（"继续"/"ok"/"y"/"n"/"是"/"好" 等）直接丢弃。计入 `skippedShort`；
+3. **独立限流桶**：capture 单独 60 次/分/来源（与手动 10 次/分、导入 120 次/时互不挤占）；超限 429+Retry-After，hook 本地丢弃不排队；
+4. **采集不污染调度状态** `[v3.1-M7.5]`：capture Run **单独计数**（来源状态记 `captureCount` / `lastCaptureAt`，Run 进独立列表 `ragmcp:capture-runs:{sourceId}`，同样 LTRIM 50），**不更新** watermark 与 `lastSuccessRunAt`——否则高频采集会不停刷新 lastSuccessRunAt，导致该来源的定期调度永远不"到期"，且 50 条正常传输历史几分钟就被冲掉；
+5. **UI 状态**：来源行显示「采集：开/关」开关 + 最近采集时间 + 今日采集条数；「接入管理」显示各机器 capture token 及吊销按钮。
 
 ## 6. G2/G3/G4 — 调度、手动传输与时间区间
 
@@ -272,7 +307,7 @@ vectorId = ${sourceId}:${dedupKey}-chunk-${i}
 
 ```jsonc
 {
-  "source": "chatgpt",                  // 必填，^[a-z][a-z0-9:-]{0,63}$
+  "source": "chatgpt",                  // 必填，^[a-z][a-z0-9-]{0,63}$（禁止冒号 [v3.1-M1]）
   "items": [ { "role": "user", "content": "...", "ts": "2026-11-10T08:00:00Z", "nativeId": "msg_123" } ],  // ≤500
   "timeRange": { "from": "...", "to": "..." },   // explicit 必填
   "rangeMode": "incremental",           // incremental | explicit | rollingWindow
@@ -285,30 +320,34 @@ vectorId = ${sourceId}:${dedupKey}-chunk-${i}
 
 区间语义 `[v2-B4]`：explicit 必须带 from/to，无 ts 条目跳过计入 `skippedOutOfRange`；rollingWindow = `[now - rollingDays, now]` 同上；incremental（默认）区间只用于 Run 记录与建议文案，**不过滤条目**（并发会话常态，防丢数据）。幂等由确定性 ID 保证，与区间无关。`replace`（仅 REST/UI）先按 `source + tsFrom/tsTo` filter 删再写；对本设计上线前的无 ts 旧向量不生效（不误删）。
 
-### 6.2 确定性 ID 与幂等判重 `[v3-R1 修订]`
+### 6.2 确定性 ID 与幂等判重 `[v3-R1][v3.1-R1附注/M7.7 修订]`
 
 ```
-dedupKey = sha256( sourceId + "|" + (nativeId ?? (role + "|" + content)) ).hex.slice(0, 32)
+dedupKey = sha256( sourceId + "|" + (nativeId ?? (role + "|" + redactedContent)) ).hex.slice(0, 32)
 docId    = dedupKey
-vectorId = ${sourceId}:${docId}-chunk-${i}        // [v3-N1] 来源前缀，支撑导出前缀扫描
+vectorId = ${sourceId}:${docId}-chunk-${i}        // [v3-N1] 来源前缀；sourceId 禁冒号 [v3.1-M1]
 ```
 
-- 哈希**不含 ts**：fallback ts 是接收时间，同内容两次推送必须同 key；重复导出的同消息合并为一条，**ts 保留首次写入值**（措辞修正 `[v3-R1]`，不是"最早"）；`nativeId` 存在时优先（prompt-capture 的 `sessionId:turnIndex` 即靠它区分同文提示 `[v3-N2]`）；
+- 哈希**不含 ts**：fallback ts 是接收时间，同内容两次推送必须同 key；重复导出的同消息合并为一条，**ts 保留首次写入值**（措辞修正 `[v3-R1]`，不是"最早"）；`nativeId` 存在时优先（prompt-capture 的 `sessionId:clientTsMs` 即靠它区分同文提示 `[v3-N2][v3.1-M7.2]`）；
+- **content 用脱敏后文本参与哈希** `[v3.1-M7.7]`：同一提示词两次上报若含不同密钥原文，脱敏后归一，不会裂成两条；
 - upsert 幂等且永久（无 TTL）。
 
 **判重算法（修复 v2 的两个 bug）** `[v3-R1]`：
 
 ```
-1. 本批每个条目先本地 chunk（chunk 数在 embed 前可确定），展开出全部 vectorId
+1. 本批每个条目先本地 chunk（chunker 返回偏移量与切片，chunk 数在 embed 前可确定），
+   展开出全部 vectorId
 2. 对全部 vectorId 做一次分页 index.fetch(ids, { includeMetadata: false })
    （Upstash fetch 支持 id 数组；每页 ≤500，多页循环）
 3. 某 document 的【所有】chunk id 都已存在 → 判为 duplicate，整条跳过，计入 skippedDuplicates
-4. 只要有任何 chunk 缺失（含上次 partial 只写进 chunk-0 的情况）→ 该 document 全部 chunk 重新 upsert
-   （幂等覆盖，自动补洞；不产生重复向量）
-5. skippedDuplicates 仅统计第 3 步；第 4 步计入 ingested（Run 里可加 reupserted 细分计数）
+4. 只要有任何 chunk 缺失（含上次 partial 只写进 chunk-0 的情况）→
+   先 delete({ prefix: "${sourceId}:${docId}-chunk-" })   // [v3.1-R1附注] 防 chunker 参数
+                                                          // 变化后 chunk 数变少留下孤儿向量
+   再将该 document 全部 chunk 重新 upsert（幂等，自动补洞，不产生重复/孤儿向量）
+5. skippedDuplicates 仅统计第 3 步；第 4 步计入 reupserted（细分计数）
 ```
 
-v2 的错误（fetch 裸 docId 永远查不到 → 计数恒 0；只查 chunk-0 → partial 数据永久丢失）由此消除。**DoD 对应更新**：重复传输 `skippedDuplicates` 全量命中；partial 后重试**补洞成功**（专门反例测试）。
+v2 的错误（fetch 裸 docId 永远查不到 → 计数恒 0；只查 chunk-0 → partial 数据永久丢失）由此消除。**DoD 对应更新**：重复传输 `skippedDuplicates` 全量命中；partial 后重试**补洞成功**；chunk 数变少重传**无孤儿向量**（专门反例测试）。
 
 ### 6.3 调度配置 `[v3 增 capturePrompts]`
 
@@ -354,7 +393,7 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 }
 ```
 
-水位线推进（保守）：success → `max(成功条目 ts)`；partial → `min(失败条目 ts) - 1`，失败含无 ts 项则不推进；failed/ignored → 不推进。`ignored` 不落 Run 列表（只计数进来源状态的 `lastCaptureIgnoredAt`，避免关闭期间刷爆 50 条历史）`[v3-N2]`。Redis List `ragmcp:runs:{sourceId}` LPUSH+LTRIM 50 条。
+水位线推进（保守）：success → `max(成功条目 ts)`；partial → `min(失败条目 ts) - 1`，失败含无 ts 项则不推进；failed/ignored → 不推进。**capture Run 例外** `[v3.1-M7.5]`：channel=prompt-capture 的 Run 写入独立列表 `ragmcp:capture-runs:{sourceId}`（LTRIM 50），只更新 `captureCount`/`lastCaptureAt`，**不更新** watermark 与 `lastSuccessRunAt`（否则高频采集会让定期调度永不到期、并冲掉正常传输历史）。`ignored` 不落任何 Run 列表（只记 `lastCaptureIgnoredAt`）。正常传输 Redis List `ragmcp:runs:{sourceId}` LPUSH+LTRIM 50 条。
 
 ## 7. 数据模型
 
@@ -362,51 +401,57 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 
 | Key | 类型 | 内容 | TTL |
 |-----|------|------|-----|
-| `ragmcp:transfer:source:{sourceId}` | String(JSON) | 调度 + capturePrompts `[v3-N2]` + watermark + lastSuccessRunAt + lastCaptureAt | 永久 |
-| `ragmcp:transfer:runs:{sourceId}` | List(JSON) | 最近 50 条 Run | LTRIM |
+| `ragmcp:transfer:source:{sourceId}` | String(JSON) | 调度 + capturePrompts `[v3-N2]` + watermark + lastSuccessRunAt + captureCount/lastCaptureAt/lastCaptureIgnoredAt `[v3.1-M7.5]` | 永久 |
+| `ragmcp:transfer:runs:{sourceId}` | List(JSON) | 最近 50 条正常传输 Run（不含 capture） | LTRIM |
+| `ragmcp:capture-runs:{sourceId}` | List(JSON) | 最近 50 条 capture Run `[v3.1-M7.5]` | LTRIM |
 | `ragmcp:mcp:client:{clientId}` | String(JSON) | DCR 注册客户端 | 永久（UI 可删） |
 | `ragmcp:mcp:cimd:<sha256(url)>` | String(JSON) | CIMD 文档缓存 `[v3-R2]` | 1h |
 | `ragmcp:oauth:code:<sha256>` | String(JSON) | 一次性授权码（绑 client+redirect+PKCE+scope）`[v3-R2]` | 60s |
 | `ragmcp:oauth:at:<sha256>` | String(JSON) | access token | 1h |
 | `ragmcp:oauth:rt:<sha256>` | String(JSON) | refresh token（rotating） | 30d |
+| `ragmcp:token:<sha256>` | String(JSON) | scoped capture token（按机器签发，`scope: capture:<sourceId>`）`[v3.1-M7.3]` | 永久（UI 吊销） |
 | `ragmcp:ratelimit:*` | String(INCR) | 限流桶：manual 10/min、import 120/h、capture 60/min/source `[v3-N2]`、dcr 10/h/IP `[v3-R2]` | 窗口期 |
 
-### 7.2 向量 metadata schema `[v3 修订：id 前缀 + originalText]`
+### 7.2 向量 metadata schema `[v3.1-M2 修订：origSlice 取代 originalText]`
 
-一条消息/摘要 = 一个 document；chunk 共享 document 时间范围：
+一条消息/摘要 = 一个 document；chunk 共享 document 时间范围；**每个 chunk 携带自己的不重叠原文切片**：
 
 ```jsonc
 {
   "source": "chatgpt",
   "documentId": "<dedupKey>",
   "chunkIndex": 0,
-  "originalText": "<条目原文，仅 chunk-0>",   // [v3-N1] 导出无损还原的唯一来源；超限则 originalText_1..n 分片
+  "origSlice": "<original[off_i, off_{i+1})>",  // [v3.1-M2] 按 chunkIndex 拼接 = 原文字节级还原；
+                                                // 每向量 ~1/n 原文，总量=原文一份，不触单向量 metadata 上限
+  "origStart": 0, "origEnd": 812,              // 原文偏移量（诊断/校验用）
   "tsFrom": 1731484800000, "tsTo": 1731484860000,   // epoch ms 数值型 → filter 范围比较
   "tsMissing": false,
   "runId": "run_...", "transferredAt": 1731484999000,
   "nativeId": "msg_123", "role": "user",
   "channel": "file-import",
-  "redacted": false                          // [v3-N2] 是否做过密钥脱敏
+  "redacted": false,                           // [v3-N2] 是否做过密钥脱敏
+  "lossyMigration": false                      // [v3.1-M3] 迁移数据无法还原原文时置 true
 }
 ```
 
-向量 id：`${sourceId}:${dedupKey}-chunk-${i}` `[v3-N1]`。时间区间贯穿传输/检索/replace/导出四环节：`search_memories`、`POST /api/rag/memories`、`POST /api/rag/search` 的 filter 支持 `timeRange:{from,to}` 语法糖（转 `tsFrom >= A AND tsTo <= B`）；旧向量（无 ts、无前缀 id）不带 timeRange 的检索正常命中，导出时归入 `source=legacy` 分组提示。
+向量 id：`${sourceId}:${dedupKey}-chunk-${i}` `[v3-N1][v3.1-M1]`（sourceId 禁 `:`）。时间区间贯穿传输/检索/replace/导出四环节：`search_memories`、`POST /api/rag/memories`、`POST /api/rag/search` 的 filter 支持 `timeRange:{from,to}` 语法糖（转 `tsFrom >= A AND tsTo <= B`）。检索响应默认裁剪 `origSlice`（M2）；导出与 `includeOriginal=true` 才返回。旧向量（无前缀 id、无 ts/origSlice）由 **P1 一次性迁移脚本**（§5.4 实现关键 3）转换，代码不留永久 legacy 分支 `[v3.1-M3]`。
 
 ## 8. REST API 汇总 `[v3 修订]`
 
 | 方法与路径 | 认证 | 用途 |
 |------------|------|------|
-| `POST /api/rag/transfers` | Owner | 手动/批量导入每批/prompt-capture 上报（统一入口） |
+| `POST /api/rag/transfers` | Owner 或 scoped capture token `[v3.1-M7.3]` | 手动/批量导入每批/prompt-capture 上报（统一入口） |
 | `GET /api/rag/transfers` | Owner | Run 历史 |
 | `GET/PUT /api/rag/transfers/schedule` | Owner | 调度 + capturePrompts 读写 |
 | `DELETE /api/rag/transfers/schedule?sourceId=` | Owner | 删除调度 |
+| `GET/PATCH /api/rag/transfers/capture` | Owner（PATCH）；GET 供 hook 缓存开关状态 `[v3.1-M7.4]` | 采集开关 |
 | `GET /api/rag/transfers/pending` | Owner | Due 列表 |
-| `GET /api/rag/memories/export` | Owner | **JSONL 导出（G5）** `[v3-N1]`：`?source=&from=&to=&cursor=`，流式 |
+| `GET /api/rag/memories/export` | Owner | **JSONL 导出（G5）** `[v3-N1]`：`?source=&from=&to=&cursor=`，流式；仅 REST/CLI，无 MCP 工具 `[v3.1-M5]` |
 | `POST /mcp`（GET/DELETE 405） | Bearer/OAuth | MCP |
 | `/.well-known/oauth-protected-resource` | — | mcp-handler `protectedResourceHandler` |
 | `/.well-known/oauth-authorization-server` | — | **自研** AS 元数据 `[v3-R2]` |
 | `POST /oauth/register`、`GET/POST /oauth/authorize`、`POST /oauth/token`、`POST /oauth/revoke` | — | **自研** AS（DCR/授权页/PKCE/rotating refresh/吊销）`[v3-R2]` |
-| `GET/DELETE /api/rag/mcp-clients` | Owner(Web) | 接入管理 |
+| `GET/DELETE /api/rag/mcp-clients` | Owner(Web) | 接入管理（OAuth 客户端 + scoped capture token 签发/吊销 `[v3.1-M7.3]`） |
 
 无 `/api/internal/scheduler`、无 crons、无 `/import`（v1/v2 遗留全部确认删除）。新增环境变量：**无**（`MCP_OAUTH_SECRET` 已按 R2 删除；owner 邮箱沿用现有 `OWNER_EMAIL` 导出常量，其值在 `src/lib/auth.ts` 中由部署配置管理）。
 
@@ -448,10 +493,10 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 
 | 期 | 内容 | 验收 |
 |----|------|------|
-| P1 | `mcp-handler` 接入 /mcp（Bearer 分流）+ **自研 OAuth AS 全套**（AS 元数据/DCR+限流/CIMD/授权页显式同意/PKCE/token+rotating refresh/revoke）+ MCP 工具（search/add/list/transfer/get_pending）+ TransferExecutor（**来源前缀 id + 全 chunk 判重 + originalText + tsFrom/tsTo + 区间语义 + Run 日志**） | claude.ai OAuth 实连（硬验收）；Hermes Bearer 实连；explicit 区间外 0 写入；重复传输 skippedDuplicates 全量命中；**partial 重试补洞**（R1 反例）；replace REST-only（MCP 400）；未点批准不签发授权码；redirect_uri 不匹配拒绝 |
-| P2 | 调度 CRUD（daily/interval）+ Due 读取时计算 + pending + Run 历史 API + schedule MCP 工具 + **export 端点/MCP 工具/CLI（N1）** + **capturePrompts 配置与服务端开关（N2 服务端侧）** | 调度→pending→transfer→Due 消失；导出 JSONL 在干净索引幂等重导（向量数不变、originalText 字节一致）；开关关闭时 capture 上报 202 ignored |
+| P1 | `mcp-handler` 接入 /mcp（Bearer 分流）+ **自研 OAuth AS 全套**（AS 元数据/DCR+限流/CIMD/授权页显式同意/PKCE/token+rotating refresh/revoke）+ MCP 工具（search/add/list/transfer/get_pending）+ TransferExecutor（**来源前缀 id `[M1]` + 全 chunk 判重 + delete-before-reupsert `[R1附注]` + chunker 偏移量/origSlice `[M2]` + tsFrom/tsTo + 区间语义 + 脱敏 + Run 日志**）+ **旧向量一次性迁移脚本 `[M3]`** | claude.ai OAuth 实连（硬验收）；Hermes Bearer 实连；explicit 区间外 0 写入；重复传输 skippedDuplicates 全量命中；**partial 重试补洞 + chunk 变少无孤儿**（R1 反例）；replace REST-only（MCP 400）；未点批准不签发授权码；redirect_uri 不匹配拒绝；迁移后全库单一 id 格式、origSlice 拼接=原文 |
+| P2 | 调度 CRUD（daily/interval）+ Due 读取时计算 + pending + Run 历史 API + schedule MCP 工具 + **export REST 端点 + `import-bundle.mjs`（N1，无 MCP 工具 `[M5]`）** + **capturePrompts 配置 + 服务端开关 + scoped capture token（N2 服务端侧 `[M7.3]`）** | 调度→pending→transfer→Due 消失；导出 JSONL 经 import-bundle 在干净索引幂等重导（向量数不变、拼接原文与导出前字节一致 `[M6]`）；开关关闭时 capture 上报 202 ignored；capture Run 不刷新 watermark/lastSuccessRunAt `[M7.5]` |
 | P3 | 浏览器端 zip/jsonl 解析 + 分批上传 + Web UI 传输面板 + 接入管理页 + 导出下载 | 真实导出文件全流程；区间过滤；失败批重试；UI 红点一致 |
-| P4 | **各客户端 hook 脚本（Claude Code UserPromptSubmit / Hermes；N2 客户端侧）** + 限流/退避硬化 + README/接入文档 + 脱敏正则集完善 | hook 实机采集入库；限流与 429 实测；各平台接入记录 |
+| P4 | **各客户端 hook 脚本（Claude Code UserPromptSubmit fire-and-forget/零 stdout `[M7.1]` / Hermes；N2 客户端侧）+ hook 本地脱敏与开关缓存 `[M7.4/M7.7]`** + 限流/退避硬化 + README/接入文档 + 脱敏正则集完善（JWT/AIza/password= 等 `[M7.7]`） | hook 实机采集入库、不卡输入、关闭期不出网；限流与 429 实测；各平台接入记录 |
 
 依赖新增：`mcp-handler@^2` + `@modelcontextprotocol/server@^2`（zod ^4 已满足）、`jszip`（P3）。
 
@@ -461,22 +506,26 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 2. **~~Hobby cron~~ / ~~dedup TTL~~**：已被 v2 B2/B3 消除，维持。
 3. **无状态 MCP 无服务端推送**：接受；server instructions + search 附带欠账提示 + UI 红点三件套。
 4. **replace 攻击面**：仅 REST/UI，MCP 不暴露。
-5. **同内容不同 ts 合并**：dedupKey 不含 ts，保留首次写入 ts；有 nativeId 优先（prompt-capture 靠 `sessionId:turnIndex` 避免误合并 `[v3-N2]`）。
-6. **originalText 存储成本** `[v3-N1]`：每 document 的 chunk-0 多存一份原文（≤100KB/条）。取舍：换来导出字节级无损与"chunk 不承担还原职责"的简单性；Upstash metadata 值上限（40KB 文档值，实现时实测）超限则分片字段。若审核认为成本过高，备选是"导出时按 chunkIndex 拼接 + 接受 trim/overlap 损失"（有损，不推荐）。
-7. **「同步到其他电脑」语义待确认** `[v3-N1]`：(a) 另一实例导入（已覆盖）vs (b) 写入本地客户端自身记忆文件（需逐客户端落地写入器，P4 后评估）。默认 (a)，实现前向用户确认。
-8. **网页端提示词采集不完整** `[v3-N2]`：无 hook 能力的网页端只能靠代理自觉推送（server instructions 引导），文档与 UI 均如实标注"尽力而为"；完整性要求高的场景用 hook 型客户端。
+5. **同内容不同 ts 合并**：dedupKey 不含 ts，保留首次写入 ts；有 nativeId 优先（prompt-capture 靠 `sessionId:clientTsMs` 避免误合并 `[v3-N2][v3.1-M7.2]`）。
+6. **原文还原成本** `[v3.1-M2]`：每 chunk metadata 背一段不重叠 `origSlice`，全库总量 = 原文一份（无额外倍数）；换来导出字节级无损 + 单向量 metadata 不超限 + 检索响应可裁剪。取舍优于 v3 的 chunk-0 全文方案（后者 100KB 原文大概率超单向量 metadata 上限且撑大每次检索）。
+7. **「同步到其他电脑」语义待用户确认** `[v3.1-M4]`：(c) 另一台机器客户端接入**同一实例**（零开发，最可能是用户真实意图——Vercel 部署天然单实例）/ (a) 导入另一套独立部署（export+import-bundle 已覆盖）/ (b) 写入客户端本地记忆文件（逐客户端写入器，待点名后排期）。P2 先做 REST export + import-bundle（三种语义的公共底座），(b)/(c) 等确认追加。
+8. **网页端提示词采集不完整** `[v3.1-M7.8]`：网页端无 hook，可靠路径是官方导出 zip 按 `role=user` 过滤（通道 B）；server instructions 引导代理每轮推送的降级路径不可靠（每轮需用户批准 + 代理不感知开关），降为可选。完整性要求高的场景用 hook 型客户端（Claude Code / Hermes）。
 
-## 13. 验收标准（DoD）`[v3 修订]`
+## 13. 验收标准（DoD）`[v3.1 修订]`
 
 - [ ] claude.ai 网页端 OAuth 实连 /mcp 并调用 `search_memories`；
 - [ ] Hermes Agent / Claude Code Bearer 实连；
 - [ ] **未点「批准」不签发授权码；redirect_uri 与注册值不匹配直接拒绝**（R2 钓鱼防护测试）；
 - [ ] refresh rotation：旧 rt 重放导致该客户端全部 token 吊销；UI 吊销后旧 at 立即 401；
+- [ ] sourceId 含 `:` 被 400 拒绝（M1）；
 - [ ] explicit 区间外条目 0 写入；重复传输 `skippedDuplicates` 全量命中且向量数不变；
 - [ ] **partial 失败（模拟 chunk-2 写入失败）后重试：该 document 补洞成功，不整条跳过**（R1 反例）；
+- [ ] **chunker 参数变化使 chunk 数变少后重传：无孤儿向量残留**（R1 附注反例）；
 - [ ] replace 经 MCP 调用 400；REST 调用成功且删后重写精确复原；
+- [ ] 旧向量一次性迁移后全库单一 id 格式、`origSlice` 按 chunkIndex 拼接 = 原文字节一致（M2/M3）；
 - [ ] 调度→`get_pending_transfers` 立即反映到期→传输成功 Due 消失、水位线=max(ts)；
-- [ ] **导出→干净索引导入：向量数一致、`originalText` 与导出文件字节一致、重复导入零新增**（N1 幂等+无损）；
-- [ ] **capturePrompts 关闭时 hook 上报返回 202 ignored 且零写入；打开后入库且含密钥样例的提示词已脱敏（`[REDACTED:*]`）、短提示被 skippedShort**（N2）；
-- [ ] 未认证访问 /mcp、/api/rag/transfers*、export 全部 401；
+- [ ] **导出→`import-bundle.mjs` 导入干净索引：向量数一致、拼接原文与导出前字节一致（脱敏后文本）、重复导入零新增**（N1 幂等+无损，M6）；
+- [ ] **capturePrompts 关闭时 hook 上报返回 202 ignored 且零写入；打开后入库且含密钥样例的提示词已脱敏（`[REDACTED:*]`）、中文短提示按 CJK 加权判定不被误删、停用词被 skippedShort**（N2/M7.6/M7.7）；
+- [ ] **capture Run 不更新 watermark/lastSuccessRunAt；正常调度到期不受高频采集影响**（M7.5）；
+- [ ] 未认证访问 /mcp、/api/rag/transfers*、export 全部 401；scoped capture token 只能写对应 source 的 prompt-capture；
 - [ ] tsc/lint/build 全绿，生产部署后端点实测通过。
