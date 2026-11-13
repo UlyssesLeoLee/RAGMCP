@@ -23,6 +23,11 @@ curl -X POST "$RAG/rag/ingest" -H "Authorization: Bearer $TOKEN" \
 curl -X POST "$RAG/rag/search" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"query":"部署","topK":5}'
 
+# 2b. 任务记忆召回（给 agent 用：多面查询+融合+token预算，返回注入就绪文本）
+curl -X POST "$RAG/rag/recall" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"task":"部署到 Vercel 的注意事项","facets":["部署约定","用户偏好"],"tokenBudget":2000}'
+
 # 3. 带记忆的问答（需要所选平台自己的 key，服务端不存）
 curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -38,7 +43,7 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 | Claude Code | `claude mcp add --transport http ragmcp https://vercel-rag-gateway.vercel.app/mcp --header "Authorization: Bearer $TOKEN"` |
 | Hermes / Gemini CLI | mcp 配置加 `{"url":"https://vercel-rag-gateway.vercel.app/mcp","headers":{"Authorization":"Bearer $TOKEN"}}` |
 
-接入后 agent 获得 7 个工具：`search_memories` / `add_memory` / `list_memories` / `transfer_memories`（批量写，幂等）/ `get_transfer_schedule` / `set_transfer_schedule`（定期同步配置）/ `get_pending_transfers`（哪些来源该同步了）。
+接入后 agent 获得 8 个工具：**`recall_memories`（任务开始时调它——多面检索 + 融合去重 + 预算内注入就绪文本，无相关记忆会明说）** / `search_memories`（单查询深挖）/ `add_memory` / `list_memories` / `transfer_memories`（批量写，幂等）/ `get_transfer_schedule` / `set_transfer_schedule`（定期同步配置）/ `get_pending_transfers`（哪些来源该同步了）。
 
 **网页**：打开首页用 owner Google 账号登录即可聊天；右上「⚙ Set key」为当前标签页设置平台 key。
 
@@ -49,6 +54,7 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 - **Single-user access**: Google OAuth restricted to the owner account, plus a personal API token (`RAG_API_TOKEN`) for programmatic callers.
 - **MCP server** (`/mcp`): Streamable HTTP with dual auth — static Bearer for CLI clients, self-hosted OAuth 2.1 (PKCE, explicit owner consent) for claude.ai / ChatGPT web connectors.
 - **Built-in embeddings**: Upstash Vector embeds text server-side (`BAAI/bge-m3`, 1024-dim, multilingual) — no embedding API key required.
+- **Agent recall** (`recall_memories` / `/api/rag/recall`): multi-facet fan-out + RRF fusion + per-document aggregation + summary preference + recency boost + token-budgeted injection-ready output — no AI key required.
 - **Memory transfers**: idempotent bulk writes with deterministic ids, time-range modes (incremental / rolling window / explicit), automatic secret redaction, per-source schedules with read-time due computation, and a server-side prompt-capture switch with scoped per-machine tokens.
 - **Multi-provider chat**: OpenAI, Anthropic, Google, MiniMax, Nous/Hermes — each caller supplies its own key per request.
 - **Flexible ingestion**: text, markdown, JSON, and conversation formats.
@@ -340,11 +346,30 @@ curl "$RAG/rag/transfers?sourceId=chatgpt" -H "Authorization: Bearer $TOKEN"
 
 要点：`source` 命名规则 `^[a-z][a-z0-9-]{0,63}$`；单条 ≤100KB、单批 ≤500 条；写入前自动脱敏密钥（sk-/ghp_/AKIA/JWT/PEM 等 → `[REDACTED:*]`）；`capturePrompts` 开关由服务端裁决（关闭时上报返回 `202 ignored`），配合 UI 签发的 **scoped capture token**（只能写单来源的采集通道）给各机器的 hook 使用。
 
-### 7. MCP Server (`/mcp`)
+### 7. Agent Memory Recall (`/api/rag/recall`)
 
-Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。工具：`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
+Task-level memory lookup for agents — no AI key needed. Fans out `task` + up to 5 `facets` as parallel semantic queries, filters by `minScore` (default 0.5), aggregates per document, fuses rankings (RRF), prefers compaction summaries, boosts recency (30-day half-life, capped +10%), and trims to a `tokenBudget` (default 1500, max 8000, CJK-weighted estimate). Returns an injection-ready text block (untrusted-data banner, header-forging chars escaped) plus structured `results`. When nothing passes `minScore`, returns `empty: true` instead of noise.
 
-### 8. List Providers & Models
+```bash
+curl -X POST "$RAG/rag/recall" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "task": "部署到 Vercel 的注意事项",
+    "facets": ["部署约定", "用户偏好"],
+    "tokenBudget": 2000,
+    "minScore": 0.5,
+    "source": "chatgpt",
+    "timeRange": { "from": "2026-10-01", "to": "2026-11-14" }
+  }'
+```
+
+Same pipeline is exposed as the MCP tool `recall_memories` and reused by the web chat UI for context assembly.
+
+### 8. MCP Server (`/mcp`)
+
+Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。工具：`recall_memories`（任务级召回，首选）、`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
+
+### 9. List Providers & Models
 
 Static listing; no authentication required.
 
@@ -480,6 +505,7 @@ src/
 │   │       ├── search/route.ts           # Vector search (owner auth)
 │   │       ├── chat/route.ts             # RAG chat + SSE (owner auth + caller AI key)
 │   │       ├── memories/route.ts         # Memory library: GET browse / POST search
+│   │       ├── recall/route.ts           # Agent recall (fan-out + RRF + budget)
 │   │       ├── providers/route.ts        # Static provider/model listing
 │   │       ├── transfers/route.ts        # Bulk transfer (owner + scoped capture token)
 │   │       ├── transfers/schedule/       # Per-source schedule CRUD
@@ -505,12 +531,13 @@ src/
     ├── oauth/                            # Token store, PKCE, scoped tokens, MCP verifier
     ├── transfer/                         # Executor, identity/dedup, schemas, rate-limit, source-state
     ├── utils/chunking.ts                 # Offset-aware chunking (lossless origSlice)
-    └── rag/service.ts                    # Per-request RAG service
+    ├── rag/service.ts                    # Per-request RAG service (chat context via recall)
+    └── rag/recall.ts                     # Recall pipeline (pure core + fan-out)
 scripts/
 └── migrate-vector-ids.mjs                # One-time legacy vector-id migration
 ```
 
-> **Roadmap** (design v4, `docs/design/memory-transfer-mcp.md`): 记忆压缩 (`/api/rag/compact`, G7) 与 Agent 记忆召回 (`recall_memories`, G8) 已完成设计，待 Opus 审核后于 P5 实现。
+> **Roadmap** (design v4.1, `docs/design/memory-transfer-mcp.md`): Agent 记忆召回 (`recall_memories` / `/api/rag/recall`, G8) 已实现上线；记忆压缩 (`/api/rag/compact`, G7) 设计已按审核意见修订，待复审后实现。
 
 ## Deployment to Vercel
 
