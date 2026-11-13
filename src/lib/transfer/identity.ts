@@ -83,19 +83,38 @@ export function redactSecrets(input: string): RedactResult {
  * Weighted length for the capture min-length threshold (design §5.5 M7.6).
  * CJK characters count double so short Chinese prompts are not discarded.
  */
+function isCjkCode(code: number): boolean {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||   // CJK unified
+    (code >= 0x3400 && code <= 0x4dbf) ||   // CJK ext A
+    (code >= 0x3040 && code <= 0x30ff) ||   // kana
+    (code >= 0xac00 && code <= 0xd7af) ||   // hangul
+    (code >= 0xff00 && code <= 0xffef)      // fullwidth
+  );
+}
+
 export function weightedLength(s: string): number {
   let n = 0;
   for (const ch of s) {
-    const code = ch.codePointAt(0) ?? 0;
-    const cjk =
-      (code >= 0x4e00 && code <= 0x9fff) ||   // CJK unified
-      (code >= 0x3400 && code <= 0x4dbf) ||   // CJK ext A
-      (code >= 0x3040 && code <= 0x30ff) ||   // kana
-      (code >= 0xac00 && code <= 0xd7af) ||   // hangul
-      (code >= 0xff00 && code <= 0xffef);     // fullwidth
-    n += cjk ? 2 : 1;
+    n += isCjkCode(ch.codePointAt(0) ?? 0) ? 2 : 1;
   }
   return n;
+}
+
+/**
+ * Token estimate for recall budget trimming (design v4.1-A2): CJK chars count
+ * as 1 token each, everything else ≈ 1 token per 4 chars. Same char classes
+ * as weightedLength, different weights — the old "chars/2" estimate would
+ * overshoot CJK budgets ~2x.
+ */
+export function estimateTokens(s: string): number {
+  let cjk = 0;
+  let other = 0;
+  for (const ch of s) {
+    if (isCjkCode(ch.codePointAt(0) ?? 0)) cjk += 1;
+    else other += 1;
+  }
+  return cjk + Math.ceil(other / 4);
 }
 
 /** Stopword list for capture noise ("继续"/"ok" etc., design §5.5 M7.6). */
