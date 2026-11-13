@@ -61,7 +61,7 @@ export async function POST(request: NextRequest) {
     }
     try {
       const result = await executeTransfer({
-        request: { ...parsed.data, onOverlap: 'skip' },
+        request: { ...parsed.data, onOverlap: 'skip', restore: false },
         channel: 'prompt-capture',
         via: 'capture-token',
         trigger: 'capture',

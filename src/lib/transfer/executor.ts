@@ -27,12 +27,13 @@ import {
   appendRun,
   recordCaptureActivity,
 } from './source-state';
+import { tombstoneHas } from '@/lib/compact/state';
 
 export interface TransferOptions {
   request: TransferRequest;
   channel: TransferChannel;
   via: TransferVia;
-  trigger: 'manual' | 'schedule-due' | 'import' | 'capture';
+  trigger: 'manual' | 'schedule-due' | 'import' | 'capture' | 'compaction';
 }
 
 export class TransferError extends Error {
@@ -47,10 +48,14 @@ interface PreparedItem {
   docId: string;
   sourceId: string;
   ts: number;
+  tsTo: number;
   tsMissing: boolean;
   redacted: boolean;
   role: string;
   nativeId?: string;
+  /** Caller metadata passthrough (string/number/boolean only; compaction
+   *  writes kind/compactedFrom here, design §14 C7/D2). */
+  extraMetadata?: Record<string, string | number | boolean>;
   chunks: Array<{ text: string; origSlice: string; origStart: number; origEnd: number }>;
 }
 
@@ -60,7 +65,7 @@ const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 function emptyStats(): TransferStats {
   return {
-    ingested: 0, reupserted: 0, skippedDuplicates: 0,
+    ingested: 0, reupserted: 0, skippedDuplicates: 0, skippedCompacted: 0,
     skippedOutOfRange: 0, skippedShort: 0, chunks: 0, redacted: 0,
   };
 }
@@ -121,6 +126,9 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
 
   const rangeMode: RangeMode = request.rangeMode ?? 'incremental';
   const isCapture = channel === 'prompt-capture';
+  // D2: compaction writes must not touch watermark / TransferRun / capture stats.
+  const isCompaction = channel === 'compaction';
+  const noWatermark = isCapture || isCompaction;
 
   // capture switch is server-authoritative (design §5.5)
   const state = await getSourceState(sourceId);
@@ -165,6 +173,9 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
     const rawTs = normalizeTs(item.ts);
     const tsMissing = rawTs === null;
     const ts = rawTs ?? now;
+    const rawTsTo = normalizeTs(item.tsTo);
+    // C7: compaction summaries span [min(memberTs), max(memberTs)].
+    const tsTo = rawTsTo ?? ts;
 
     if (filtersRange && (ts < range.from || ts > range.to)) {
       stats.skippedOutOfRange += 1;
@@ -185,8 +196,9 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
     });
 
     prepared.push({
-      docId, sourceId, ts, tsMissing, redacted, role,
+      docId, sourceId, ts, tsTo, tsMissing, redacted, role,
       nativeId: item.nativeId,
+      extraMetadata: item.metadata,
       chunks: chunks.map(c => ({ text: c.text, origSlice: c.origSlice, origStart: c.origStart, origEnd: c.origEnd })),
     });
   }
@@ -203,6 +215,13 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
   const store: UpstashVectorStore = createVectorStore();
   const existing = allChunkIds.length > 0 ? await store.existingIds(allChunkIds) : new Set<string>();
 
+  // C1: tombstoned (compacted+pruned) docIds count as "existing" so periodic
+  // or full transfers cannot write them back — unless this is an archive
+  // rollback import (restore:true).
+  const tombstoned = !request.restore && prepared.length > 0
+    ? await tombstoneHas(sourceId, prepared.map(p => p.docId))
+    : new Set<string>();
+
   // Two items in one batch could share a docId (identical content+source):
   // keep the first, count the rest as duplicates.
   const seenDocs = new Set<string>();
@@ -211,6 +230,7 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
   for (const p of prepared) {
     if (seenDocs.has(p.docId)) { stats.skippedDuplicates += 1; continue; }
     seenDocs.add(p.docId);
+    if (tombstoned.has(p.docId)) { stats.skippedCompacted += 1; continue; }
     const ids = idsByDoc.get(p.docId)!;
     const allExist = ids.length > 0 && ids.every(id => existing.has(id));
     if (allExist) {
@@ -248,7 +268,7 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
           origStart: c.origStart,
           origEnd: c.origEnd,
           tsFrom: p.ts,
-          tsTo: p.ts,
+          tsTo: p.tsTo,
           tsMissing: p.tsMissing,
           runId,
           transferredAt: now,
@@ -257,6 +277,7 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
           channel,
           redacted: p.redacted,
           lossyMigration: false,
+          ...(p.extraMetadata ?? {}),
         } as Record<string, unknown>,
       }));
       try {
@@ -282,7 +303,7 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
   let watermarkAfter = watermarkBefore;
   const writtenOk = toWrite.filter(p => !failedDocs.includes(p));
 
-  if (!isCapture && !request.dryRun) {
+  if (!noWatermark && !request.dryRun) {
     if (failedDocs.length === toWrite.length && toWrite.length > 0) {
       // everything failed: no advance
     } else {
@@ -325,7 +346,11 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
     error: failedDocs.length > 0 ? `${failedDocs.length} document(s) failed to upsert` : null,
     startedAt, finishedAt: new Date().toISOString(), trigger,
   };
-  await appendRun(sourceId, run);
+  // D2: compaction runs are logged as CompactionRun by the compact module —
+  // they never enter the TransferRun list.
+  if (!isCompaction) {
+    await appendRun(sourceId, run);
+  }
 
   return {
     runId, status, stats,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { RAGService } from '@/lib/rag/service';
 import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { SOURCE_ID_RE } from '@/lib/transfer/identity';
+import { wipeSourceCompactionState, mapDeleteSummary } from '@/lib/compact/state';
 import { z } from 'zod';
 
 /**
@@ -128,7 +129,28 @@ export async function DELETE(request: NextRequest) {
     const field = parsed.data.documentId ? 'documentId' : 'source';
     const value = parsed.data.documentId ?? parsed.data.source!;
     const escaped = value.replace(/\\/g, '\\\\').replace(/'/g, "''");
+    // Capture the document's source BEFORE deletion (D3 cleanup needs it).
+    let docSource: string | null = null;
+    if (field === 'documentId') {
+      const found = await ragService.search({
+        query: 'x', topK: 1, filter: { documentId: parsed.data.documentId! },
+      }).catch(() => []);
+      const meta = found[0]?.metadata as Record<string, unknown> | undefined;
+      if (meta && typeof meta.source === 'string') docSource = meta.source;
+    }
     await ragService.deleteByFilter(`${field} = '${escaped}'`);
+
+    // D3: keep compaction state consistent with the vectors.
+    if (field === 'source') {
+      // Wiping a source clears tombstones/map/rev/reports/lock so a later
+      // re-import is not silently eaten by skippedCompacted.
+      await wipeSourceCompactionState(parsed.data.source!);
+    } else if (docSource) {
+      // Deleting a summary document releases its members (map HDEL via the
+      // reverse index) so originals become compactable again. No-op when the
+      // document was never a summary.
+      await mapDeleteSummary(docSource, parsed.data.documentId!);
+    }
     const info = await ragService.stats();
 
     return NextResponse.json({
