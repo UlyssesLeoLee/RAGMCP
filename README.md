@@ -1,16 +1,56 @@
 # RAGMCP - Personal Context RAG (Single-User)
 
-A personal RAG (Retrieval-Augmented Generation) service deployed on Vercel that bridges memories across AI providers. It ingests your documents, vectorizes them with Upstash Vector's **built-in embedding model** (`BAAI/bge-m3`), and exposes a universal context API that any AI program can call.
+A personal RAG (Retrieval-Augmented Generation) service deployed on Vercel that bridges memories across AI providers. It ingests your documents, vectorizes them with Upstash Vector's **built-in embedding model** (`BAAI/bge-m3`), and exposes a universal context API + **MCP server** that any AI program can call.
 
 **Single-user by design**: only the owner (`ulysses@sayatelier.com`) can sign in. There is no multi-tenancy, no user invitation, and no admin panel.
 
-**Bring-your-own AI key**: the server stores **no AI provider keys**. Chat callers pass their own key per request; ingest and search need no AI key at all.
+**Bring-your-own AI key**: the server stores **no AI provider keys**. Chat callers pass their own key per request; ingest, search, transfer and memory browsing need no AI key at all.
+
+## 快速上手（TL;DR）
+
+生产地址：`https://vercel-rag-gateway.vercel.app`
+
+```bash
+export RAG="https://vercel-rag-gateway.vercel.app/api"
+export TOKEN="<你的 RAG_API_TOKEN>"
+
+# 1. 存记忆（无需 AI key）
+curl -X POST "$RAG/rag/ingest" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"content":"要记住的内容","metadata":{"source":"chatgpt"}}'
+
+# 2. 搜记忆（无需 AI key）
+curl -X POST "$RAG/rag/search" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"query":"部署","topK":5}'
+
+# 3. 带记忆的问答（需要所选平台自己的 key，服务端不存）
+curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"总结我的记忆","credentials":{"provider":"openai","apiKey":"<你的平台KEY>"}}'
+```
+
+**AI 平台一键接入（MCP）**：把 `https://vercel-rag-gateway.vercel.app/mcp` 添加到任意支持 MCP 的客户端——
+
+| 客户端 | 接入方法 |
+|--------|---------|
+| claude.ai | Settings → Connectors → Add custom connector → 填 URL → OAuth 授权页用 owner Google 账号登录并点「批准」 |
+| ChatGPT | Connectors（Developer Mode）→ Add → 填 URL → OAuth |
+| Claude Code | `claude mcp add --transport http ragmcp https://vercel-rag-gateway.vercel.app/mcp --header "Authorization: Bearer $TOKEN"` |
+| Hermes / Gemini CLI | mcp 配置加 `{"url":"https://vercel-rag-gateway.vercel.app/mcp","headers":{"Authorization":"Bearer $TOKEN"}}` |
+
+接入后 agent 获得 7 个工具：`search_memories` / `add_memory` / `list_memories` / `transfer_memories`（批量写，幂等）/ `get_transfer_schedule` / `set_transfer_schedule`（定期同步配置）/ `get_pending_transfers`（哪些来源该同步了）。
+
+**网页**：打开首页用 owner Google 账号登录即可聊天；右上「⚙ Set key」为当前标签页设置平台 key。
+
+详细文档见下文各节。
 
 ## Features
 
 - **Single-user access**: Google OAuth restricted to the owner account, plus a personal API token (`RAG_API_TOKEN`) for programmatic callers.
+- **MCP server** (`/mcp`): Streamable HTTP with dual auth — static Bearer for CLI clients, self-hosted OAuth 2.1 (PKCE, explicit owner consent) for claude.ai / ChatGPT web connectors.
 - **Built-in embeddings**: Upstash Vector embeds text server-side (`BAAI/bge-m3`, 1024-dim, multilingual) — no embedding API key required.
-- **Multi-provider chat**: OpenAI, Anthropic, Google Gemini — each caller supplies its own key per request.
+- **Memory transfers**: idempotent bulk writes with deterministic ids, time-range modes (incremental / rolling window / explicit), automatic secret redaction, per-source schedules with read-time due computation, and a server-side prompt-capture switch with scoped per-machine tokens.
+- **Multi-provider chat**: OpenAI, Anthropic, Google, MiniMax, Nous/Hermes — each caller supplies its own key per request.
 - **Flexible ingestion**: text, markdown, JSON, and conversation formats.
 - **Streaming chat**: real-time SSE responses.
 - **Source citations**: retrieve matched chunks with scores.
@@ -269,7 +309,42 @@ curl -X POST "$RAG/rag/memories" \
 
 **Delete a document:** the API accepts any `documentId` you supplied at ingest time; delete it with the Upstash filter path used internally (`documentId = '<id>'`).
 
-### 6. List Providers & Models
+### 6. Memory Transfers & Schedules (P1)
+
+Bulk-write memories with idempotency, time ranges, schedules, and prompt capture. All under `/api/rag/transfers*`.
+
+```bash
+# 批量传输（幂等：同内容重发只计 skippedDuplicates）
+curl -X POST "$RAG/rag/transfers" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"source":"chatgpt","rangeMode":"incremental","items":[
+        {"role":"user","content":"记忆内容","ts":1731484800000,"nativeId":"msg_1"}]}'
+
+# 时间区间三种模式：incremental（默认，水位线→now，不过滤推送条目）
+#                  rollingWindow（最近 N 天）+ "rollingDays":7
+#                  explicit（精确回填）+ "timeRange":{"from":…,"to":…}
+
+# 每来源调度（每天 03:00 上海时区；或 interval 每 N 小时）+ 提示词采集开关
+curl -X PUT "$RAG/rag/transfers/schedule" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sourceId":"chatgpt","enabled":true,
+       "schedule":{"type":"daily","at":"03:00","tz":"Asia/Shanghai"},
+       "capturePrompts":false}'
+
+# 哪些来源到期该同步了（读取时计算，无需后台任务）
+curl "$RAG/rag/transfers/pending" -H "Authorization: Bearer $TOKEN"
+
+# 传输历史（Run 日志，每来源最近 50 条）
+curl "$RAG/rag/transfers?sourceId=chatgpt" -H "Authorization: Bearer $TOKEN"
+```
+
+要点：`source` 命名规则 `^[a-z][a-z0-9-]{0,63}$`；单条 ≤100KB、单批 ≤500 条；写入前自动脱敏密钥（sk-/ghp_/AKIA/JWT/PEM 等 → `[REDACTED:*]`）；`capturePrompts` 开关由服务端裁决（关闭时上报返回 `202 ignored`），配合 UI 签发的 **scoped capture token**（只能写单来源的采集通道）给各机器的 hook 使用。
+
+### 7. MCP Server (`/mcp`)
+
+Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。工具：`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
+
+### 8. List Providers & Models
 
 Static listing; no authentication required.
 
@@ -404,23 +479,38 @@ src/
 │   │       ├── ingest/route.ts           # Document ingestion (owner auth)
 │   │       ├── search/route.ts           # Vector search (owner auth)
 │   │       ├── chat/route.ts             # RAG chat + SSE (owner auth + caller AI key)
-│   │       ├── memories/route.ts         # Memory library: GET browse / POST search (owner auth)
-│   │       └── providers/route.ts        # Static provider/model listing
-│   ├── auth/signin/page.tsx              # Sign-in page
-│   ├── auth/error/page.tsx               # Auth error page
+│   │       ├── memories/route.ts         # Memory library: GET browse / POST search
+│   │       ├── providers/route.ts        # Static provider/model listing
+│   │       ├── transfers/route.ts        # Bulk transfer (owner + scoped capture token)
+│   │       ├── transfers/schedule/       # Per-source schedule CRUD
+│   │       ├── transfers/pending/        # Read-time due computation
+│   │       ├── transfers/capture/        # Prompt-capture switch
+│   │       └── mcp-clients/route.ts      # OAuth clients + scoped token mgmt
+│   ├── mcp/route.ts                      # MCP Streamable HTTP server (7 tools)
+│   ├── oauth/                            # Self-built OAuth 2.1 AS
+│   │   ├── authorize/ token/ register/ revoke/
+│   ├── .well-known/                      # OAuth AS + protected-resource metadata
+│   ├── auth/signin/ auth/error/          # Sign-in + error pages
 │   ├── page.tsx                          # Main chat interface
 │   └── layout.tsx                        # Root layout with SessionProvider
 ├── components/
 │   └── ChatInterface.tsx                 # Chat UI with per-tab AI key input
 └── lib/
-    ├── auth.ts                           # NextAuth config (owner-only sign-in)
+    ├── auth.ts                           # NextAuth config (owner-only, PKCE cookie 1h)
     ├── api-auth.ts                       # requireOwner gate (Bearer + session)
-    ├── config.ts                         # App configuration
-    ├── vector/store.ts                   # Upstash store (built-in embeddings) + filter builder
+    ├── config.ts                         # App config + provider aliases
+    ├── redis.ts                          # Lazy shared Upstash Redis client
+    ├── vector/store.ts                   # Upstash store (built-in embeddings) + scan/dedup helpers
     ├── providers/ai.ts                   # AI chat providers (caller-supplied keys)
-    ├── utils/chunking.ts                 # Text chunking
+    ├── oauth/                            # Token store, PKCE, scoped tokens, MCP verifier
+    ├── transfer/                         # Executor, identity/dedup, schemas, rate-limit, source-state
+    ├── utils/chunking.ts                 # Offset-aware chunking (lossless origSlice)
     └── rag/service.ts                    # Per-request RAG service
+scripts/
+└── migrate-vector-ids.mjs                # One-time legacy vector-id migration
 ```
+
+> **Roadmap** (design v4, `docs/design/memory-transfer-mcp.md`): 记忆压缩 (`/api/rag/compact`, G7) 与 Agent 记忆召回 (`recall_memories`, G8) 已完成设计，待 Opus 审核后于 P5 实现。
 
 ## Deployment to Vercel
 
