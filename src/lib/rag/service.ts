@@ -170,6 +170,14 @@ export class RAGService {
   }
 
   /**
+   * Delete vectors matching a raw Upstash filter string (owner-only REST
+   * paths). Callers must escape string values themselves.
+   */
+  async deleteByFilter(filter: string): Promise<void> {
+    await this.vectorStore.deleteByFilter(filter);
+  }
+
+  /**
    * Browse the memory library: paginated id-ordered scan of stored chunks.
    * Cursor is the `nextCursor` from the previous page ('' for the first page).
    */
