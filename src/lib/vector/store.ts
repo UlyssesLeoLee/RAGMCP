@@ -241,6 +241,31 @@ export function buildFilterString(filter: Record<string, unknown>): string | und
   return clauses.length > 0 ? clauses.join(' AND ') : undefined;
 }
 
+/**
+ * Native filter for search/recall time ranges (design v4.1-A3): source and
+ * numeric ts bounds are pushed into the Upstash query instead of
+ * post-filtering topK results (post-filtering empties narrow windows).
+ * Vectors lacking ts metadata never satisfy a range predicate, which keeps
+ * the legacy-vector exclusion semantics of the old post-filter.
+ */
+export function buildSearchFilter(opts: {
+  source?: string;
+  tsFromGte?: number | null;
+  tsToLte?: number | null;
+}): string | undefined {
+  const clauses: string[] = [];
+  if (opts.source) {
+    clauses.push(`source = '${opts.source.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`);
+  }
+  if (opts.tsFromGte != null && Number.isFinite(opts.tsFromGte)) {
+    clauses.push(`tsFrom >= ${Math.floor(opts.tsFromGte)}`);
+  }
+  if (opts.tsToLte != null && Number.isFinite(opts.tsToLte)) {
+    clauses.push(`tsTo <= ${Math.floor(opts.tsToLte)}`);
+  }
+  return clauses.length > 0 ? clauses.join(' AND ') : undefined;
+}
+
 export function createVectorStore(): UpstashVectorStore {
   return new UpstashVectorStore();
 }
