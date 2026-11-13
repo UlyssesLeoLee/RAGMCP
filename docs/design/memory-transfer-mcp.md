@@ -462,6 +462,7 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 | `GET/PATCH /api/rag/transfers/capture` | Owner（PATCH）；GET 供 hook 缓存开关状态 `[v3.1-M7.4]` | 采集开关 |
 | `GET /api/rag/transfers/pending` | Owner | Due 列表 |
 | `GET /api/rag/memories/export` | Owner | **JSONL 导出（G5）** `[v3-N1]`：`?source=&from=&to=&cursor=`，流式；仅 REST/CLI，无 MCP 工具 `[v3.1-M5]` |
+| `DELETE /api/rag/memories?documentId=\|source=` | Owner | **删除记忆**（二选一）：按 documentId 精确删或按 source 全删；仅 REST/CLI，不进 MCP（破坏性操作，M5 同则）`[v4.1-P5a 附带]` |
 | `POST /mcp`（GET/DELETE 405） | Bearer/OAuth | MCP |
 | `/.well-known/oauth-protected-resource` | — | mcp-handler `protectedResourceHandler` |
 | `/.well-known/oauth-authorization-server` | — | **自研** AS 元数据 `[v3-R2]` |

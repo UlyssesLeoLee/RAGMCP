@@ -313,7 +313,17 @@ curl -X POST "$RAG/rag/memories" \
   -d '{"query":"我对部署的偏好","topK":5}'
 ```
 
-**Delete a document:** the API accepts any `documentId` you supplied at ingest time; delete it with the Upstash filter path used internally (`documentId = '<id>'`).
+**Delete memories** (owner token only; never exposed via MCP):
+
+```bash
+# Delete one document (all its chunks)
+curl -X DELETE "$RAG/rag/memories?documentId=<documentId>" -H "Authorization: Bearer $TOKEN"
+
+# Delete an entire source (e.g. wipe a test import)
+curl -X DELETE "$RAG/rag/memories?source=chatgpt" -H "Authorization: Bearer $TOKEN"
+```
+
+Exactly one of `documentId` / `source` per request; the response returns the remaining `vectorCount`.
 
 ### 6. Memory Transfers & Schedules (P1)
 
