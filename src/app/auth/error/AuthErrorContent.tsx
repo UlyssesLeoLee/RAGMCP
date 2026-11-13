@@ -9,7 +9,8 @@ export default function AuthErrorContent() {
 
   const errorMessages: Record<string, string> = {
     Configuration: 'There is a problem with the server configuration.',
-    AccessDenied: 'Access was denied. You may not have permission to sign in.',
+    AccessDenied:
+      'Wrong Google account. This is a single-user service: only ulysses@sayatelier.com can sign in. If Google auto-picked another account (e.g. lidian727@gmail.com), sign out of it at accounts.google.com or choose the right one on the account chooser, then retry.',
     Verification: 'The verification link has expired or has already been used.',
     OAuthSignin: 'Error starting the OAuth sign-in process.',
     OAuthCallback: 'Error in the OAuth callback handler.',
@@ -20,6 +21,10 @@ export default function AuthErrorContent() {
     EmailSignin: 'Error sending the email sign-in link.',
     CredentialsSignin: 'Sign in failed. Check your credentials.',
     SessionRequired: 'Please sign in to access this page.',
+    MissingCSRF:
+      'Your sign-in cookies are stale. Clear cookies for this site (or open a fresh private window), then sign in again.',
+    InvalidCheck:
+      'The sign-in flow expired while on the Google page (the anti-forgery cookie is time-limited). Go back and click "Sign in with Google" again — a fresh flow will work.',
     Default: 'An error occurred during authentication.',
   }
 

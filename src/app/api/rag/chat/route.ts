@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { RAGService } from '@/lib/rag/service';
 import { requireOwner, safeIssues } from '@/lib/api-auth';
+import { normalizeProvider } from '@/lib/config';
 import { z } from 'zod';
 
 const ChatSchema = z.object({
@@ -19,10 +20,15 @@ const ChatSchema = z.object({
    * Caller-supplied AI credentials. The server holds no AI keys: every chat
    * request must bring its own. Values are used in-memory for this request
    * only and are never logged or echoed back.
+   *
+   * `provider` accepts the canonical names plus aliases (`hermes` and
+   * `nous-portal` both map to the Nous Portal gateway). `model` optionally
+   * overrides the provider's default model id.
    */
   credentials: z.object({
-    provider: z.enum(['openai', 'anthropic', 'google']),
+    provider: z.string().min(1),
     apiKey: z.string().min(1),
+    model: z.string().min(1).optional(),
   }),
   config: z.object({
     topK: z.number().optional(),
@@ -49,9 +55,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const provider = normalizeProvider(parsed.data.credentials.provider);
+    if (!provider) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Unsupported provider: ${parsed.data.credentials.provider}`,
+          details: { supported: ['openai', 'anthropic', 'google', 'minimax', 'nous (alias: hermes)'] },
+        },
+        { status: 400 }
+      );
+    }
+
     const ragService = new RAGService({
-      aiProvider: parsed.data.credentials.provider,
+      aiProvider: provider,
       apiKey: parsed.data.credentials.apiKey,
+      model: parsed.data.credentials.model,
       topK: parsed.data.config?.topK,
       temperature: parsed.data.config?.temperature,
       maxTokens: parsed.data.config?.maxTokens,
