@@ -5,8 +5,8 @@
  */
 
 /** Where a transfer request came from. Determined server-side, never trusted
- *  from the client. */
-export type TransferChannel = 'mcp-push' | 'rest' | 'file-import' | 'ui' | 'prompt-capture';
+ *  from the client. 'compaction' = server-side summary writes (design §14 D2). */
+export type TransferChannel = 'mcp-push' | 'rest' | 'file-import' | 'ui' | 'prompt-capture' | 'compaction';
 
 /** Credential kind that authenticated the request (Run audit, design §6.5). */
 export type TransferVia = 'bearer' | 'session' | `oauth:${string}` | 'capture-token';
@@ -24,6 +24,9 @@ export interface TransferItem {
   content: string;
   /** epoch ms or ISO8601; optional. Missing => server receive time + tsMissing. */
   ts?: number | string;
+  /** Upper bound for interval-valued memories (compaction summaries span
+   *  [ts, tsTo]; design §14 C7). Defaults to `ts`. */
+  tsTo?: number | string;
   /** Platform-native message id when available (feeds dedupKey). */
   nativeId?: string;
   /** Free-form extra metadata (strings/numbers/booleans only). */
@@ -40,12 +43,16 @@ export interface TransferRequest {
   onOverlap?: 'skip' | 'replace';
   dryRun?: boolean;
   sourceType?: 'text' | 'markdown' | 'json' | 'conversation';
+  /** Archive-rollback imports bypass the compaction tombstone check (C1). */
+  restore?: boolean;
 }
 
 export interface TransferStats {
   ingested: number;
   reupserted: number;
   skippedDuplicates: number;
+  /** Doc ids skipped because they were compacted+pruned (tombstoned, C1). */
+  skippedCompacted: number;
   skippedOutOfRange: number;
   skippedShort: number;
   chunks: number;
@@ -69,7 +76,7 @@ export interface TransferRun {
   error: string | null;
   startedAt: string;
   finishedAt: string | null;
-  trigger: 'manual' | 'schedule-due' | 'import' | 'capture';
+  trigger: 'manual' | 'schedule-due' | 'import' | 'capture' | 'compaction';
 }
 
 export interface TransferResult {

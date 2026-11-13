@@ -178,6 +178,23 @@ async function loadCompactionMap(
       vals.forEach((v, i) => {
         if (typeof v === 'string' && v) map.set(`${src}:${docIds[i]}`, v);
       });
+      // D1 defensive chain resolution: if a mapping's value is itself mapped
+      // (A->X, X->Y after iterative compaction), resolve one more hop so A
+      // points directly at the live summary Y.
+      const secondHopIds = [...map.values()].filter(v => v && !docIds.includes(v));
+      if (secondHopIds.length > 0) {
+        const vals2 = (await redis.hmget(key, ...secondHopIds)) as unknown as Array<string | null>;
+        if (Array.isArray(vals2)) {
+          const hop = new Map<string, string>();
+          vals2.forEach((v, i) => {
+            if (typeof v === 'string' && v) hop.set(secondHopIds[i], v);
+          });
+          for (const [k, v] of map) {
+            const chained = hop.get(v);
+            if (chained) map.set(k, chained);
+          }
+        }
+      }
     } catch {
       // missing key / transient error → treat as no mappings
     }

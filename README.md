@@ -45,6 +45,8 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 
 接入后 agent 获得 8 个工具：**`recall_memories`（任务开始时调它——多面检索 + 融合去重 + 预算内注入就绪文本，无相关记忆会明说）** / `search_memories`（单查询深挖）/ `add_memory` / `list_memories` / `transfer_memories`（批量写，幂等）/ `get_transfer_schedule` / `set_transfer_schedule`（定期同步配置）/ `get_pending_transfers`（哪些来源该同步了）。
 
+**记忆压缩**：`node scripts/compact-memories.mjs --source chatgpt`（分析→蒸馏→apply，`--prune` 需显式加）或 `POST /api/rag/compact`，详见 §8。
+
 **网页**：打开首页用 owner Google 账号登录即可聊天；右上「⚙ Set key」为当前标签页设置平台 key。
 
 详细文档见下文各节。
@@ -54,6 +56,7 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 - **Single-user access**: Google OAuth restricted to the owner account, plus a personal API token (`RAG_API_TOKEN`) for programmatic callers.
 - **MCP server** (`/mcp`): Streamable HTTP with dual auth — static Bearer for CLI clients, self-hosted OAuth 2.1 (PKCE, explicit owner consent) for claude.ai / ChatGPT web connectors.
 - **Built-in embeddings**: Upstash Vector embeds text server-side (`BAAI/bge-m3`, 1024-dim, multilingual) — no embedding API key required.
+- **Memory compaction** (`/api/rag/compact` + `scripts/compact-memories.mjs`): four resumable phases (analyze → consolidate → apply → prune) distilling near-duplicate memories into per-topic summaries; prune is confirm-gated with a verified 30-day archive and tombstones that stop re-transfer.
 - **Agent recall** (`recall_memories` / `/api/rag/recall`): multi-facet fan-out + RRF fusion + per-document aggregation + summary preference + recency boost + token-budgeted injection-ready output — no AI key required.
 - **Memory transfers**: idempotent bulk writes with deterministic ids, time-range modes (incremental / rolling window / explicit), automatic secret redaction, per-source schedules with read-time due computation, and a server-side prompt-capture switch with scoped per-machine tokens.
 - **Multi-provider chat**: OpenAI, Anthropic, Google, MiniMax, Nous/Hermes — each caller supplies its own key per request.
@@ -375,11 +378,54 @@ curl -X POST "$RAG/rag/recall" -H "Authorization: Bearer $TOKEN" \
 
 Same pipeline is exposed as the MCP tool `recall_memories` and reused by the web chat UI for context assembly.
 
-### 8. MCP Server (`/mcp`)
+### 8. Memory Compaction (`/api/rag/compact`)
+
+Distill N near-duplicate memories into 1 summary per topic (design §14). Four resumable phases — every call processes at most `maxItems`/`maxClusters` units and returns `{cursor, remaining}`; loop until `remaining=0`:
+
+```bash
+# ① analyze — dry run, no AI key: near-duplicate clustering report
+curl -X POST "$RAG/rag/compact" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"phase":"analyze","sourceId":"chatgpt","maxItems":50}'
+# -> {reportId, phase:"analyzed", clusters:[{clusterId,docIds,sampleText,avgScore}], ...}
+
+# ② consolidate — distill summaries with YOUR LLM key (never stored)
+curl -X POST "$RAG/rag/compact" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"phase":"consolidate","reportId":"cr_...","maxClusters":10,
+       "credentials":{"provider":"openai","apiKey":"<你的平台KEY>"}}'
+
+# ③ apply — write summaries (idempotent), originals stay but are mapped
+curl -X POST "$RAG/rag/compact" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"phase":"apply","reportId":"cr_..."}'
+
+# ④ prune — OPTIONAL, deletes originals; archives them 30d first (rollback-able)
+curl -X POST "$RAG/rag/compact" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"phase":"prune","reportId":"cr_...","confirm":true}'
+
+# Download the prune archive (JSONL); re-import via /api/rag/transfers with restore:true to roll back
+curl "$RAG/rag/compact/archive?reportId=cr_..." -H "Authorization: Bearer $TOKEN" -o archive.jsonl
+
+# Compaction run history
+curl "$RAG/rag/compact?sourceId=chatgpt" -H "Authorization: Bearer $TOKEN"
+```
+
+CLI 一把梭（内部循环各 phase 直至完成）：
+
+```bash
+RAG_API_TOKEN=<你的 RAG_API_TOKEN> AI_API_KEY=<平台key> node scripts/compact-memories.mjs \
+  --source chatgpt                          # 只分析（dry-run）
+  # --consolidate --provider openai         # + 蒸馏 + apply（默认止于 apply）
+  # --prune                                 # + 显式删除原件（先下载归档到本地）
+```
+
+安全语义：prune 前墓碑集合阻止定期传输把已删原件写回（回滚导入带 `restore:true` 绕过）；归档分页存储并读回校验后才删除；迭代压缩时旧摘要参与聚类、链式映射自动收敛（A→X→Y 改写为 A→Y），每个话题任意时刻只有一条有效摘要；`recall_memories` 自动优先返回摘要。压缩端点仅 REST/CLI（owner 认证），不经 MCP 暴露。
+
+### 9. MCP Server (`/mcp`)
 
 Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。工具：`recall_memories`（任务级召回，首选）、`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
 
-### 9. List Providers & Models
+### 10. List Providers & Models
 
 Static listing; no authentication required.
 
@@ -520,6 +566,9 @@ src/
 │   │       ├── transfers/route.ts        # Bulk transfer (owner + scoped capture token)
 │   │       ├── transfers/schedule/       # Per-source schedule CRUD
 │   │       ├── transfers/pending/        # Read-time due computation
+│   │       ├── compact/route.ts           # Memory compaction (4 phases)
+│   │       ├── compact/archive/           # Prune archive download
+│   │       ├── recall/route.ts            # (see below)
 │   │       ├── transfers/capture/        # Prompt-capture switch
 │   │       └── mcp-clients/route.ts      # OAuth clients + scoped token mgmt
 │   ├── mcp/route.ts                      # MCP Streamable HTTP server (7 tools)
@@ -540,14 +589,16 @@ src/
     ├── providers/ai.ts                   # AI chat providers (caller-supplied keys)
     ├── oauth/                            # Token store, PKCE, scoped tokens, MCP verifier
     ├── transfer/                         # Executor, identity/dedup, schemas, rate-limit, source-state
+    ├── compact/                          # Compaction engine, Redis state (map/rev/tombstone/archive), clustering
     ├── utils/chunking.ts                 # Offset-aware chunking (lossless origSlice)
     ├── rag/service.ts                    # Per-request RAG service (chat context via recall)
     └── rag/recall.ts                     # Recall pipeline (pure core + fan-out)
 scripts/
-└── migrate-vector-ids.mjs                # One-time legacy vector-id migration
+├── migrate-vector-ids.mjs                # One-time legacy vector-id migration
+└── compact-memories.mjs                  # Compaction CLI (loops all phases)
 ```
 
-> **Roadmap** (design v4.1, `docs/design/memory-transfer-mcp.md`): Agent 记忆召回 (`recall_memories` / `/api/rag/recall`, G8) 已实现上线；记忆压缩 (`/api/rag/compact`, G7) 设计已按审核意见修订，待复审后实现。
+> **Roadmap** (design v4.1, `docs/design/memory-transfer-mcp.md`): G8 Agent 记忆召回与 G7 记忆压缩均已实现上线；P2–P4（平台连接器、导出/同步、UI 面板）见设计文档分期。
 
 ## Deployment to Vercel
 

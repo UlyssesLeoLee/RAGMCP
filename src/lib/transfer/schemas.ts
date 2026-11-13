@@ -9,6 +9,7 @@ export const TransferItemSchema = z.object({
   role: z.enum(['system', 'user', 'assistant', 'tool', 'summary']).default('user'),
   content: z.string().min(1).max(100 * 1024),
   ts: tsUnion.optional(),
+  tsTo: tsUnion.optional(),
   nativeId: z.string().min(1).max(512).optional(),
   metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
 });
@@ -23,6 +24,9 @@ export const TransferRequestSchema = z.object({
   onOverlap: z.enum(['skip', 'replace']).default('skip'),
   dryRun: z.boolean().default(false),
   sourceType: z.enum(['text', 'markdown', 'json', 'conversation']).optional(),
+  /** Archive-rollback import: bypasses the compaction tombstone check (C1).
+   *  Owner REST only — the capture-token path strips it and MCP omits it. */
+  restore: z.boolean().default(false),
 });
 
 export const ScheduleSchema = z.discriminatedUnion('type', [

@@ -1,7 +1,7 @@
 # 记忆传输与 MCP 集成设计（Memory Transfer & MCP Integration Design）
 
-状态：**v4.1 — 按 Opus v4 审核（C1–C7 / A1–A5 / 2 小项）修订 §14/§15；P5a（召回）已获准实现，P5b（压缩）待 Opus 复审 §14 后开工；v3.1 的 M1–M3 已随 P1 实现（commit `0baa189`）**
-分支：agent/qwen3-8/ulys-279（v1=`3924a29`，v2=`e651333`，v3=`578fda5`，v3.1=`2b7aa76`，P1 实现=`0baa189`，v4=`a5e7ab9`，v4.1=本文件）
+状态：**v4.2 — Opus 复审 v4.1 §14 有条件通过（C1–C4 确认落实，C5–C7 安排接受），P5b 已开工；复审新增 D1–D4 已并入 §14.5 与 §15.5 DoD（随 P5b 首个 commit 提交，无需再复审）；P5a 召回已上线**
+分支：agent/qwen3-8/ulys-279（v1=`3924a29`，v2=`e651333`，v3=`578fda5`，v3.1=`2b7aa76`，P1 实现=`0baa189`，v4=`a5e7ab9`，v4.1=`3172db8`，v4.2=本文件）
 关联 issue：ULYS-279
 
 > **v4.1 修订摘要**（Opus 对 v4 §14/§15 的审核意见，改动处标注 `[v4.1-C#]` / `[A#]`）：
@@ -561,9 +561,11 @@ suggestedRange = [watermark(sourceId) ?? epoch, now]    // 仅提示
 ```mermaid
 flowchart LR
   A["① analyze<br/>(无需 key)"] --> B["② consolidate<br/>(调用方 LLM key)"]
-  B --> C["③ apply<br/>(写摘要+墓碑映射)"]
-  C --> D["④ prune<br/>(归档校验+confirm 后删原件)"]
+  B --> C["③ apply<br/>(写摘要+map 映射)"]
+  C --> D["④ prune<br/>(写墓碑+归档校验+confirm 后删原件)"]
 ```
+
+> `[v4.1-D 小项]` 流程图修正：apply 写的是 map 映射（C6），**墓碑在 ④ prune 时才写**（C1）。近邻查询按 chunk 计 topK≈16（多 chunk 文档的自身 chunk 会占名额），按 documentId 去重排除自身后取前 8 个文档。
 
 **所有 phase 都必须可续跑**（Vercel 函数时限 Hobby 60s / fluid 300s，单次请求跑不完大库 `[v4.1-C4]`）：每个请求带 `maxItems`（analyze/prune 的文档批大小）或 `maxClusters`（consolidate/apply 的簇批大小），响应返回 `{cursor, remaining, progress}`；报告在 Redis 中记录阶段进度（`analyzing{cursor}` → `analyzed`，`consolidating{doneClusters}` → `consolidated`，`applying{…}` → `applied`，`pruning{…}` → `pruned`）。CLI 与 UI 循环调用直到 `remaining=0`；中断后带同一 `reportId` 重入即从游标继续。
 
@@ -612,7 +614,34 @@ flowchart LR
 - prune 三重保护：墓碑防回写（C1）+ 归档校验先行（C5）+ confirm 双确认；归档 30 天可恢复，回滚走 `restore:true`；
 - analyze 查询次数 = 未压缩 document 数（每 doc 一次带 filter 的 query）：maxItems 分批 + 每批预算由调用方控制 + UI 显示预估请求数；429 退避复用 executor 逻辑；
 - consolidate LLM 调用逐簇串行、maxClusters 分批，失败簇跳过计入报告；
-- 压缩不改变水位线/调度状态（CompactionRun 独立于 TransferRun）。
+- 压缩不改变水位线/调度状态（CompactionRun 独立于 TransferRun，落实见 D2）。
+
+### 14.5 Opus v4.1 复审补充要求 D1–D4 `[v4.1-D，随 P5b 第一个 commit 落实，无需再复审]`
+
+**D1（数据正确性）：链式压缩后 map 必须跟着更新**
+场景：第一轮 apply 写 A→X 未 prune；第二轮 {X, 新条目} 蒸馏出 Y。若只写 X→Y：召回时 A 与 Y 同时注入（A 的 map 值 X 已过期）；X 被 prune 后 A 指向不存在的摘要；A 因在 map 中被 analyze 永久跳过。
+→ 改法：
+- apply 写 X→Y 时，**把 map 中所有 value=X 的条目改写为 →Y**（借助反向索引定位）；
+- 维护反向索引 `ragmcp:compact:rev:{sourceId}:{summaryId}`（Redis SET，成员 docId），apply 每簇时 SADD 成员、并读取旧摘要的反向索引完成改写；
+- recall 侧防御性解析 1–2 跳（`map[docId]` 的结果若本身又是 map 的 key，再跳一次）；
+- DoD：**A→X→Y 链在 X 被 prune 前后，A 都不会和 Y 同时出现在召回结果里**（实测）。
+
+**D2：摘要写入不得触碰水位线 / TransferRun**
+executor 现对所有非 capture 通道执行 `advanceWatermark` + `appendRun`。
+→ 改法：
+- `compaction` 通道按 capture 同款处理：不 advance 水位线、不写 TransferRun、不记录 captureActivity，只写 CompactionRun；
+- 摘要 dedupKey **不另开代码路径**：传 `nativeId = "compacted:" + sha256(sorted memberDocIds)` 复用 `computeDedupKey`，结果确定且幂等等价于 §14.2③ 的公式；
+- executor 透传三个 metadata：`kind`、`compactedFrom`、以及 compaction 通道的 `tsFrom≠tsTo`（C7 已列后者）。
+
+**D3（数据正确性）：DELETE 端点与墓碑/map/报告的联动**
+- `DELETE ?source=X`（清空来源）：同步删除 `ragmcp:compact:tombstone:{X}`、`ragmcp:compact:map:{X}`、`ragmcp:compact:rev:{X}:*`、`ragmcp:compact:report:*`（该 source 的）与活动锁——否则重新导入时被 prune 过的条目被 `skippedCompacted` 静默吞掉，数据回不来；
+- `DELETE ?documentId=<摘要docId>`：借助 D1 反向索引取成员集合，HDEL map 中指向该摘要的条目（原件恢复可压缩资格）；rev 键一并删除；
+- DoD：**清空来源后重新导入，全部条目重新入库（skippedCompacted=0）**（实测）。
+
+**D4：analyze 跨批持久化簇状态；apply 前重校验；单活动报告锁**
+- 近邻查询覆盖整个来源（不限于当前批），第 k 批文档会并入第 1 批的簇 → **并查集 parent 表与簇大小存入 report**，簇上限 20 按全局计；
+- analyze→apply 之间可能发生新传输/删除 → **apply 逐簇前重校验**：成员已不存在（vector fetch 确认）或已被其他 report 映射（map HGET 已有值且非本报告）的簇整体跳过，记入报告 `skippedClusters`；
+- **每 source 同时只允许一个活动报告**：`SET ragmcp:compact:lock:{sourceId} <reportId> NX EX <report TTL>`；终态（pruned/expired/failed）或 TTL 到期释放；带同一 reportId 重入不受锁阻。
 
 ## 15. G8 — Agent 记忆召回（help agents find the right memories）`[v4 新增，用户需求 2026-11-13 13:53："还需要能妥善帮助各种agent寻找必要记忆"]`
 
@@ -701,4 +730,9 @@ flowchart LR
 
 G7/G8 排为 **P5**（P2 之后、P3 之前可插队，两者独立于 UI 批量导入）：
 - **P5a = G8 recall（只读，低风险，先上；A1–A5 已并入本节，实现后无需复审）**：DoD——多 facet 召回融合去重正确（构造两面记忆实测）；minScore 过滤后无相关记忆时返回空而非噪音（A1）；timeRange 走原生 filter、窄窗口结果不空（A3）；路内文档聚合后同文档只拿一份 RRF 贡献（A4）；摘要在候选集时其原件被移除、不在时原件不降权（A5，用 Redis map）；budget 按 CJK 加权截断、中文内容不超预算（A2）；注入文本行首 `[`/`#` 已净化；REST 与 MCP 输出一致；无 key 全程可用；
-- **P5b = G7 compaction（写+删，后置；C1–C4 已并入 §14，需 Opus 复审文档后开工；C5–C7 实现时落实）**：DoD——analyze 干跑零写入、跳过已压缩原件（C2）、query 带 source filter 不跨源聚簇（C3）；各 phase 分批续跑、中断重入从游标继续（C4）；同库重复 consolidate+apply 幂等（单摘要）；迭代压缩旧摘要被新摘要取代且无孤儿（C2）；prune 无 confirm 拒绝；prune 后墓碑阻止原件被下次传输写回（C1）、`restore:true` 回滚成功；归档分页存储、写后读回校验、CLI prune 先落本地文件（C5）；原件→摘要映射以 Redis HASH 为准、executor 重写不丢关系（C6）；摘要语言跟随原文、簇大小 ≤20、compaction 通道 tsFrom≠tsTo（C7）；CompactionRun 全程可查。
+- **P5b = G7 compaction（写+删；v4.1 复审有条件通过，C1–C4 确认落实、C5–C7 与 D1–D4 实现时落实）**：DoD——analyze 干跑零写入、跳过已压缩原件（C2）、query 带 source filter 不跨源聚簇（C3）；各 phase 分批续跑、中断重入从游标继续（C4）；同库重复 consolidate+apply 幂等（单摘要）；迭代压缩旧摘要被新摘要取代且无孤儿（C2）；prune 无 confirm 拒绝；prune 后墓碑阻止原件被下次传输写回（C1）、`restore:true` 回滚成功；归档分页存储、写后读回校验、CLI prune 先落本地文件（C5）；原件→摘要映射以 Redis HASH 为准、executor 重写不丢关系（C6）；摘要语言跟随原文、簇大小 ≤20、compaction 通道 tsFrom≠tsTo（C7）；CompactionRun 全程可查。
+  - **D1–D4 DoD（v4.1 复审新增，数据正确性项须实测）**：
+    - D1：**A→X→Y 链在 X 被 prune 前后，A 都不会和 Y 同时出现在召回结果里**（apply 链式改写 map + recall 侧 1–2 跳防御解析）；
+    - D2：compaction 通道写入不 advance 水位线、不产生 TransferRun（只产生 CompactionRun）；摘要 dedupKey 走 `nativeId="compacted:"+sha256(members)` 复用 computeDedupKey；
+    - D3：**清空来源（DELETE ?source=）后重新导入，全部条目重新入库（skippedCompacted=0）**；DELETE ?documentId=<摘要> 后其原件恢复可压缩资格（map HDEL via rev）；
+    - D4：并查集状态跨批持久化（簇上限 20 全局计）；apply 逐簇重校验（成员缺失/已被映射 → skip 计入 skippedClusters）；每 source 单活动报告（SET NX 锁，重入不阻）。
