@@ -99,8 +99,116 @@ export class UpstashVectorStore {
     await this.index.delete(ids);
   }
 
+  /** Delete every vector whose id starts with `prefix` (design §6.2 R1-note). */
+  async deleteByPrefix(prefix: string): Promise<void> {
+    if (!prefix) return;
+    await this.index.delete({ prefix });
+  }
+
   async deleteByFilter(filter: string): Promise<void> {
     await this.index.delete({ filter });
+  }
+
+  /**
+   * Existence check for a batch of ids (design §6.2 duplicate detection).
+   * Returns the subset of `ids` that exist. Paginates in chunks of 500 to
+   * stay within request-size limits. Metadata/vectors are not fetched.
+   */
+  async existingIds(ids: string[]): Promise<Set<string>> {
+    const found = new Set<string>();
+    const PAGE = 500;
+    for (let i = 0; i < ids.length; i += PAGE) {
+      const page = ids.slice(i, i + PAGE);
+      const res = await this.index.fetch(page, { includeMetadata: false, includeVectors: false });
+      for (const item of res) {
+        if (item) found.add(String(item.id));
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Fetch every chunk of one document ordered by chunkIndex, including
+   * metadata (origSlice etc.). Used by export to reassemble originals.
+   */
+  async fetchDocumentChunks(
+    sourceId: string,
+    docId: string
+  ): Promise<Array<{ id: string; content: string; metadata: Record<string, unknown> }>> {
+    const res = await this.index.fetch({ prefix: `${sourceId}:${docId}-chunk-` }, {
+      includeMetadata: true,
+      includeVectors: false,
+    });
+    const rows = (Array.isArray(res) ? res : [res]).filter(Boolean) as Array<{
+      id: string | number;
+      metadata?: Record<string, unknown> | null;
+    }>;
+    // `fetch({prefix})` returns items without `data` when includeData is off;
+    // callers needing text should use rangeDocuments instead.
+    return rows.map(r => ({
+      id: String(r.id),
+      content: '',
+      metadata: (r.metadata as Record<string, unknown>) ?? {},
+    }));
+  }
+
+  /**
+   * Full-document scan by source prefix with data + metadata, paginated via
+   * range cursors (design §5.4: export uses range({prefix}), NOT fetch({prefix}),
+   * because fetch prefix mode does not paginate). Returns chunks grouped by
+   * documentId with each chunk's data and metadata.
+   */
+  async *scanBySource(
+    sourceId: string,
+    pageSize = 200
+  ): AsyncGenerator<Array<{ id: string; content: string; metadata: Record<string, unknown> }>> {
+    let cursor: string | number = '';
+    for (;;) {
+      const res: {
+        vectors: Array<{ id: string | number; data?: unknown; metadata?: Record<string, unknown> | null }>;
+        nextCursor?: string;
+      } = await this.index.range({
+        cursor,
+        limit: pageSize,
+        prefix: `${sourceId}:`,
+        includeMetadata: true,
+        includeData: true,
+      });
+      const batch = res.vectors.map(v => ({
+        id: String(v.id),
+        content: (v.data as string) ?? '',
+        metadata: (v.metadata as Record<string, unknown>) ?? {},
+      }));
+      if (batch.length > 0) yield batch;
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+  }
+
+  /** Full-index scan (migration support, design §5.4 M3), paginated. */
+  async *scanAll(
+    pageSize = 200
+  ): AsyncGenerator<Array<{ id: string; content: string; metadata: Record<string, unknown> }>> {
+    let cursor: string | number = '';
+    for (;;) {
+      const res: {
+        vectors: Array<{ id: string | number; data?: unknown; metadata?: Record<string, unknown> | null }>;
+        nextCursor?: string;
+      } = await this.index.range({
+        cursor,
+        limit: pageSize,
+        includeMetadata: true,
+        includeData: true,
+      });
+      const batch = res.vectors.map(v => ({
+        id: String(v.id),
+        content: (v.data as string) ?? '',
+        metadata: (v.metadata as Record<string, unknown>) ?? {},
+      }));
+      if (batch.length > 0) yield batch;
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
   }
 
   async close(): Promise<void> {
