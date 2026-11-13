@@ -15,6 +15,7 @@ export const config = {
   },
   // AI chat providers. API keys are supplied per-request by the caller
   // (request body `credentials`); there are no server-side AI keys.
+  // Callers may override the default model per request via `credentials.model`.
   ai: {
     openai: {
       chatModel: 'gpt-4o-mini',
@@ -28,11 +29,16 @@ export const config = {
     },
     minimax: {
       chatModel: 'MiniMax-M3.1-Flash',
-      baseUrl: 'https://api.minimax.io/v1',
+      baseUrl: process.env.MINIMAX_BASE_URL || 'https://api.minimax.io/v1',
     },
-    hermes: {
-      chatModel: 'hermes-agent',
-      baseUrl: process.env.HERMES_BASE_URL || 'https://api.hermes-ai.net/api/v1',
+    // Nous Portal — the OpenAI-compatible gateway behind Hermes Agent, which
+    // serves the Hermes models plus 400+ third-party ones.
+    // NOTE: the Hermes-branded ids (Hermes-4-70B / Hermes-4-405B) are RETIRED
+    // on this gateway as of 2026-11, so the default is the catalog's current
+    // default model. Pass `credentials.model` to pick any other gateway model.
+    nous: {
+      chatModel: process.env.NOUS_MODEL || 'z-ai/glm-5.3',
+      baseUrl: process.env.NOUS_BASE_URL || 'https://inference-api.nousresearch.com/v1',
     },
   },
   // Application settings
@@ -45,4 +51,24 @@ export const config = {
   },
 } as const;
 
-export type AIProvider = 'openai' | 'anthropic' | 'google' | 'minimax' | 'hermes';
+export type AIProvider = 'openai' | 'anthropic' | 'google' | 'minimax' | 'nous';
+
+/** Provider names accepted in the API, including aliases. */
+export const PROVIDER_ALIASES: Record<string, AIProvider> = {
+  openai: 'openai',
+  anthropic: 'anthropic',
+  google: 'google',
+  minimax: 'minimax',
+  nous: 'nous',
+  // `hermes` is the gateway Hermes Agent uses; kept so existing callers work.
+  hermes: 'nous',
+  'nous-portal': 'nous',
+};
+
+/**
+ * Resolve a caller-supplied provider name (accepting aliases) to a canonical
+ * provider. Returns null for unknown providers.
+ */
+export function normalizeProvider(provider: string): AIProvider | null {
+  return PROVIDER_ALIASES[provider.toLowerCase()] ?? null;
+}

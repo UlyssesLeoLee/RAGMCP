@@ -7,7 +7,17 @@ interface Message {
   content: string
 }
 
-type ProviderName = 'openai' | 'anthropic' | 'google'
+type ProviderName = 'openai' | 'anthropic' | 'google' | 'minimax' | 'nous'
+
+// Display labels for the provider dropdown.
+const PROVIDER_LABELS: Record<ProviderName, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  minimax: 'MiniMax',
+  nous: 'Nous / Hermes',
+}
+const PROVIDER_ORDER: ProviderName[] = ['openai', 'anthropic', 'google', 'minimax', 'nous']
 
 const PROVIDER_STORAGE_KEY = 'ragmcp.provider'
 const STORAGE_SECRET_NAME = 'ragmcp.credential'
@@ -22,9 +32,13 @@ export function ChatInterface() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const [provider, setProvider] = useState<ProviderName>(
-    () => (readStored(PROVIDER_STORAGE_KEY) as ProviderName | null) ?? 'openai'
-  )
+  const [provider, setProvider] = useState<ProviderName>(() => {
+    const stored = readStored(PROVIDER_STORAGE_KEY)
+    // Tolerate a stale stored value (e.g. the legacy 'hermes' name).
+    if (stored === 'hermes') return 'nous'
+    if (stored && PROVIDER_ORDER.includes(stored as ProviderName)) return stored as ProviderName
+    return 'openai'
+  })
   const [apiKey, setApiKey] = useState(() => readStored(STORAGE_SECRET_NAME) ?? '')
   const [showKeyInput, setShowKeyInput] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -104,9 +118,11 @@ export function ChatInterface() {
             className="text-sm border border-gray-300 rounded-lg px-2 py-1 bg-white"
             aria-label="AI provider"
           >
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="google">Google</option>
+            {PROVIDER_ORDER.map(name => (
+              <option key={name} value={name}>
+                {PROVIDER_LABELS[name]}
+              </option>
+            ))}
           </select>
           <button
             onClick={() => setShowKeyInput(!showKeyInput)}

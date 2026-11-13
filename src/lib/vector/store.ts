@@ -57,6 +57,43 @@ export class UpstashVectorStore {
     }));
   }
 
+  /**
+   * Page through stored memories (id-ordered range scan). Used by the
+   * memory-library browser. Returns items plus the cursor for the next page
+   * (empty string when exhausted).
+   */
+  async list(
+    limit: number,
+    cursor: string | number = '',
+    prefix?: string
+  ): Promise<{ items: Array<{ id: string; content: string; metadata: Record<string, unknown> }>; nextCursor: string }> {
+    const res = await this.index.range({
+      cursor,
+      limit,
+      includeMetadata: true,
+      includeData: true,
+      prefix,
+    });
+    return {
+      items: res.vectors.map(v => ({
+        id: String(v.id),
+        content: (v.data as string) ?? '',
+        metadata: (v.metadata as Record<string, unknown>) ?? {},
+      })),
+      nextCursor: res.nextCursor ?? '',
+    };
+  }
+
+  /** Index stats (vector count etc.) for the memory-library browser. */
+  async info(): Promise<{ vectorCount: number; dimension: number; pendingVectorCount: number }> {
+    const info = await this.index.info();
+    return {
+      vectorCount: info.vectorCount,
+      dimension: info.dimension,
+      pendingVectorCount: info.pendingVectorCount,
+    };
+  }
+
   async delete(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     await this.index.delete(ids);
