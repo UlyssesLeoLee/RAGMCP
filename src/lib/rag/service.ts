@@ -15,6 +15,8 @@ export interface RAGConfig {
    */
   aiProvider?: AIProvider;
   apiKey?: string;
+  /** Optional per-request model override for the chosen provider. */
+  model?: string;
 }
 
 export interface IngestOptions {
@@ -50,6 +52,7 @@ export class RAGService {
   private maxTokens: number;
   private aiProvider: AIProvider | undefined;
   private apiKey: string | undefined;
+  private model: string | undefined;
 
   constructor(cfg: RAGConfig = {}) {
     this.vectorStore = createVectorStore();
@@ -58,13 +61,14 @@ export class RAGService {
     this.maxTokens = cfg.maxTokens ?? config.app.maxTokens;
     this.aiProvider = cfg.aiProvider;
     this.apiKey = cfg.apiKey;
+    this.model = cfg.model;
   }
 
   private getAIProvider(): AIProviderInterface {
     if (!this.aiProvider || !this.apiKey) {
       throw new Error('Chat requires caller-supplied credentials (provider + apiKey).');
     }
-    return createAIProvider(this.aiProvider, this.apiKey);
+    return createAIProvider(this.aiProvider, this.apiKey, this.model);
   }
 
   async ingest(options: IngestOptions): Promise<{ documentId: string; chunksCount: number }> {
@@ -140,6 +144,19 @@ export class RAGService {
 
   async deleteDocument(documentId: string): Promise<void> {
     await this.vectorStore.deleteByFilter(`documentId = '${documentId.replace(/'/g, "''")}'`);
+  }
+
+  /**
+   * Browse the memory library: paginated id-ordered scan of stored chunks.
+   * Cursor is the `nextCursor` from the previous page ('' for the first page).
+   */
+  async listMemories(limit = 20, cursor: string = '', prefix?: string) {
+    return this.vectorStore.list(limit, cursor, prefix);
+  }
+
+  /** Index stats for the memory-library browser. */
+  async stats() {
+    return this.vectorStore.info();
   }
 
   async close(): Promise<void> {

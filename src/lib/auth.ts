@@ -59,5 +59,30 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     signIn: "/auth/signin",
     error: "/auth/error",
   },
+  // The default PKCE/state cookies expire after 15 minutes, which makes the
+  // Google callback fail with `InvalidCheck: pkceCodeVerifier` whenever the
+  // account chooser / consent flow takes longer. Widen both to 1 hour.
+  cookies: {
+    pkceCodeVerifier: {
+      name: "__Secure-authjs.pkce.code_verifier",
+      options: {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        secure: true,
+        maxAge: 60 * 60,
+      },
+    },
+    state: {
+      name: "__Secure-authjs.state",
+      options: {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        secure: true,
+        maxAge: 60 * 60,
+      },
+    },
+  },
   trustHost: true,
 })

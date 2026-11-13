@@ -164,7 +164,7 @@ Content-Type: application/json
   "topK": 5,
   "systemPrompt": "optional",
   "stream": false,
-  "credentials": { "provider": "openai", "apiKey": "***" }
+  "credentials": { "provider": "openai", "apiKey": "<YOUR_API_KEY>" }
 }
 ```
 
@@ -175,7 +175,7 @@ Content-Type: application/json
 curl -X POST "$RAG/rag/chat" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"query": "Summarize my notes about RAG", "credentials": {"provider": "openai", "apiKey": "***"}}'
+  -d '{"query": "Summarize my notes about RAG", "credentials": {"provider": "openai", "apiKey": "<YOUR_API_KEY>"}}'
 ```
 
 **Response:**
@@ -205,7 +205,7 @@ const response = await fetch('https://vercel-rag-gateway.vercel.app/api/rag/chat
   body: JSON.stringify({
     query: 'Hello',
     stream: true,
-    credentials: { provider: 'anthropic', apiKey: '<your…key>' },
+    credentials: { provider: 'anthropic', apiKey: '<YOUR_API_KEY>' },
   }),
 });
 
@@ -223,7 +223,53 @@ while (true) {
 }
 ```
 
-### 5. List Providers & Models
+### 5. Memory Library (browse + search your stored memories)
+
+Both modes are owner-authenticated and need **no AI key** (Upstash embeds the query with the index's built-in model).
+
+**Browse (paginated, id order):**
+```
+GET /api/rag/memories?limit=20&cursor=<nextCursor>&prefix=<idPrefix>
+Authorization: Bearer <RAG_API_TOKEN>
+```
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "$RAG/rag/memories?limit=20"
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "items": [ { "id": "uuid-chunk-0", "content": "...", "metadata": { "source": "chatgpt", "documentId": "uuid", "chunkIndex": 0 } } ],
+    "nextCursor": "",
+    "total": 2,
+    "pendingEmbeddings": 0
+  }
+}
+```
+
+`nextCursor` is empty when you've reached the last page. `prefix` filters by id prefix (e.g. a `documentId`).
+
+**Semantic search over the library:**
+```
+POST /api/rag/memories
+Authorization: Bearer <RAG_API_TOKEN>
+Content-Type: application/json
+
+{ "query": "我对部署的偏好", "topK": 5, "filter": { "source": "chatgpt" } }
+```
+
+```bash
+curl -X POST "$RAG/rag/memories" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"我对部署的偏好","topK":5}'
+```
+
+**Delete a document:** the API accepts any `documentId` you supplied at ingest time; delete it with the Upstash filter path used internally (`documentId = '<id>'`).
+
+### 6. List Providers & Models
 
 Static listing; no authentication required.
 
@@ -231,9 +277,86 @@ Static listing; no authentication required.
 GET /api/rag/providers
 ```
 
+Returns the supported providers (`openai`, `anthropic`, `google`, `minimax`, `nous`), each provider's default and available chat models, the provider aliases (`hermes` → `nous`), and usage notes.
+
+## Importing memories from each AI platform
+
+Ingest takes plain text (or markdown/JSON/conversation) and requires **no AI key**. Set `metadata.source` to the originating platform so you can filter per platform later. Replace `$TOKEN` with your `RAG_API_TOKEN`.
+
+**ChatGPT / OpenAI** (`source: chatgpt`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"<paste exported conversation text>","metadata":{"source":"chatgpt"},"sourceType":"conversation"}'
+```
+
+**Claude / Anthropic** (`source: claude`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"<paste exported conversation text>","metadata":{"source":"claude"},"sourceType":"conversation"}'
+```
+
+**Gemini / Google** (`source: gemini`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"<paste exported conversation text>","metadata":{"source":"gemini"},"sourceType":"conversation"}'
+```
+
+**MiniMax** (`source: minimax`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"<paste exported conversation text>","metadata":{"source":"minimax"},"sourceType":"conversation"}'
+```
+
+**Hermes / Nous Research** (`source: hermes`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"<paste exported conversation text>","metadata":{"source":"hermes"},"sourceType":"conversation"}'
+```
+
+**Markdown notes / any document** (`source: docs`):
+```bash
+curl -X POST "$RAG/rag/ingest" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"content":"# My notes\n\n...","metadata":{"source":"docs","title":"notes"},"sourceType":"markdown"}'
+```
+
+Then retrieve across all platforms with one call, optionally narrowed by `filter.source`:
+```bash
+curl -X POST "$RAG/rag/search" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"我之前说过什么关于部署的话","topK":5}'
+```
+
+## Chatting through each platform's model
+
+Chat needs **your** key for the provider you pick (the server stores none). Pass `credentials` with an optional `model` override:
+
+```bash
+# OpenAI
+curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"总结我的记忆","credentials":{"provider":"openai","apiKey":"<YOUR_API_KEY>"}}'
+
+# MiniMax
+curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"总结我的记忆","credentials":{"provider":"minimax","apiKey":"<YOUR_API_KEY>","model":"MiniMax-M3"}}'
+
+# Hermes / Nous Portal (any gateway model id, vendor/model form)
+curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"总结我的记忆","credentials":{"provider":"hermes","apiKey":"<YOUR_API_KEY>","model":"z-ai/glm-5.3"}}'
+```
+
+`provider` accepts `openai` | `anthropic` | `google` | `minimax` | `nous`, plus the aliases `hermes` and `nous-portal` (both → Nous Portal). Unknown providers get a `400` listing the supported names.
+
+> **About "Hermes"**: `hermes` routes to the Nous Research Portal gateway (`https://inference-api.nousresearch.com/v1`), which is the OpenAI-compatible endpoint Hermes Agent itself uses. The Hermes-branded model ids (`Hermes-4-70B`, `Hermes-4-405B`) are **retired** on that gateway, so pass a current catalog id via `credentials.model` (default `z-ai/glm-5.3`). Full catalog: `GET https://inference-api.nousresearch.com/v1/models`.
+
 ## Web UI
 
-Sign in at the site root with the owner Google account. Before chatting, click **⚙ Set key**, choose a provider, and paste that provider's API key — it is kept in `sessionStorage` (this browser tab only) and sent with each chat request. Ingest/search via the API need no key.
+Sign in at the site root with the owner Google account. The provider dropdown offers OpenAI, Anthropic, Google, MiniMax, and Nous / Hermes. Before chatting, click **⚙ Set key**, choose a provider, and paste that provider's API key — it is kept in `sessionStorage` (this browser tab only) and sent with each chat request. Ingest, search and memory browsing need no key.
 
 ## Environment Variables Reference
 
@@ -281,6 +404,7 @@ src/
 │   │       ├── ingest/route.ts           # Document ingestion (owner auth)
 │   │       ├── search/route.ts           # Vector search (owner auth)
 │   │       ├── chat/route.ts             # RAG chat + SSE (owner auth + caller AI key)
+│   │       ├── memories/route.ts         # Memory library: GET browse / POST search (owner auth)
 │   │       └── providers/route.ts        # Static provider/model listing
 │   ├── auth/signin/page.tsx              # Sign-in page
 │   ├── auth/error/page.tsx               # Auth error page
