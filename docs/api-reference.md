@@ -361,6 +361,29 @@ GET /api/rag/providers
 
 Returns the supported providers (`openai`, `anthropic`, `google`, `minimax`, `nous`), each provider's default and available chat models, the provider aliases (`hermes` → `nous`), and usage notes.
 
+### 11. Jev 判定层（opt-in，设计 v5 §17）
+
+Jev = TypeSafe AI 的判定模型（Choice/Score/Noul，不生成文本，约 70–500ms，input-only 计费）。**默认关闭；key 由调用方按请求传入，服务端不存**。不传 `jev` 参数时 recall/chat 行为与之前完全一致（H6）。
+
+**recall（J1 检索前分类）**：`POST /api/rag/recall` 加 `jev` 字段——
+
+```bash
+curl -X POST "$RAG/rag/recall" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"task":"我对部署的偏好","jev":{"apiKey":"<TYPESAFE_KEY>"}}'
+```
+
+Jev 判断该收窄哪些检索维度（source / kind / recency）。分类选项表是**代码内置枚举**（chatgpt/claude/gemini/minimax/hermes/claude-code/docs + owner 自注册来源 id），**不受记忆内容影响**（H9 防投毒）。门槛：Choice 置信度 ≥0.5 才采用、Noul ≥0.7 才算「只关心近期」、灰区（0.3–0.7）不采用（H8 第一保险）；收窄后候选为空时**自动去掉收窄条件重搜一次**（H8 第二保险——分类误判绝不能漏掉唯一正确答案）。响应新增 `jev` 审计：`{status: applied|no-narrowing|skipped, decisions[], retriedWithoutNarrowing, model}`。
+
+**chat（J1 + J2 证据把关）**：`POST /api/rag/chat` 加同样的 `jev` 字段。召回候选打包成**一次** Jev 请求：每候选一个 Noul（能否帮上回答）+ 一个整体 `answerable` Noul（证据是否足以作答）：
+
+- `answerable < 0.3` ⇒ 直接返回「记忆库中没有足以回答这个问题的相关内容」，**不调用生成模型**（省一次 LLM 费用 + 消灭「搜到相近主题就开始编」的幻觉源头）；
+- 明显无关候选（Noul ≤0.3）被剔除后才进生成上下文；灰区候选保留；
+- 响应 `data.jev` 返回 J1/J2 决策审计（Web UI 显示在回答下方，🧭 前缀）；
+- Jev 任何失败（missing-key / over-budget / http / network / malformed）⇒ **自动回退**为无 Jev 的原有路径并在审计里标注 `skipped` + 原因——Jev 永远是增强不是依赖（§17.5）。
+
+**安全语义**：启用 Jev = 提问与候选记忆正文发送给第三方 api.typesafe.ai（发送前过 `redactSecrets` 脱敏；候选文本截断 800 字符、单次最多 20 条）。TypeSafe key 与 AI key 同规矩：单次请求内存使用、不落盘、不写日志、不回显（校验错误走 safeIssues 剥值）。Web UI 的 Jev key 只存当前标签页 sessionStorage，面板上有第三方传输警示。问题文本（instructions/criteria）全部是代码常量，候选数据只进 `state`——两者严格分离（H9/H10）。
+
 ## Importing memories from each AI platform
 
 Ingest takes plain text (or markdown/JSON/conversation) and requires **no AI key**. Set `metadata.source` to the originating platform so you can filter per platform later. Replace `$TOKEN` with your `RAG_API_TOKEN`.

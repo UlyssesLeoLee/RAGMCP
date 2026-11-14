@@ -37,6 +37,17 @@ const ChatSchema = z.object({
     temperature: z.number().optional(),
     maxTokens: z.number().optional(),
   }).optional(),
+  /**
+   * Opt-in Jev decision layer (design v5 §17): pre-retrieval classification +
+   * evidence gating with an answerability short-circuit. Caller-supplied
+   * TypeSafe key, request-scoped only; absent => behavior unchanged (H6).
+   */
+  jev: z
+    .object({
+      apiKey: z.string().min(8),
+      model: z.string().min(1).max(100).optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -97,6 +108,7 @@ export async function POST(request: NextRequest) {
               topK: parsed.data.topK,
               filter: parsed.data.filter,
               systemPrompt: parsed.data.systemPrompt,
+              jev: parsed.data.jev,
             })) {
               controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: chunk })}\n\n`));
             }
@@ -133,9 +145,13 @@ export async function POST(request: NextRequest) {
       topK: parsed.data.topK,
       filter: parsed.data.filter,
       systemPrompt: parsed.data.systemPrompt,
+      jev: parsed.data.jev,
     });
 
-    return NextResponse.json({ success: true, data: { content: response } });
+    return NextResponse.json({
+      success: true,
+      data: { content: response, jev: ragService.lastJevAudit },
+    });
   } catch (error) {
     // Provider-side failure (rejected key, region mismatch, bad model, rate
     // limit, timeout): return the redacted upstream reason + a concrete next
