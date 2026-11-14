@@ -145,13 +145,6 @@ class OpenAIProvider extends OpenAICompatibleProvider {
   }
 }
 
-class MiniMaxProvider extends OpenAICompatibleProvider {
-  protected readonly providerName = 'minimax' as const;
-  constructor(apiKey: string, model?: string) {
-    super(apiKey, config.ai.minimax.baseUrl, config.ai.minimax.chatModel, model);
-  }
-}
-
 /**
  * Nous Portal (the gateway behind Hermes Agent). OpenAI-compatible; serves the
  * Hermes models and 400+ others. Callers can pick any gateway model via
@@ -164,31 +157,90 @@ class NousProvider extends OpenAICompatibleProvider {
   }
 }
 
-class AnthropicProvider implements AIProviderInterface {
+/**
+ * Shared Anthropic-protocol implementation. Used for:
+ *   - real Anthropic (api.anthropic.com), and
+ *   - MiniMax China's Anthropic-compatible endpoint (api.minimax.cn/anthropic),
+ *     which is why baseURL / effort / maxTokensFloor are injectable.
+ *
+ * Text extraction concatenates ALL `text` blocks and SKIPS `thinking` /
+ * `redacted_thinking` blocks. MiniMax-M3.1-Flash forces thinking on, so the
+ * first content block is a thinking block — indexing content[0] would wrongly
+ * return an empty string. (This also hardens real Anthropic extended thinking.)
+ */
+interface AnthropicProtocolOptions {
+  providerName: AIProvider;
+  apiKey: string;
+  baseURL?: string;
+  defaultModel: string;
+  model?: string;
+  /** Raise max_tokens to at least this (thinking tokens count against it). */
+  maxTokensFloor?: number;
+  /** output_config.effort — MiniMax M3.1-Flash thinking depth. */
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /**
+   * Extra/overriding default headers. Needed by MiniMax CN: Anthropic SDK 1.x
+   * authenticates with `Authorization: Bearer` by default, but
+   * api.minimax.cn/anthropic only accepts `x-api-key` (verified live: Bearer
+   * returns "Please carry the API secret key in the 'X-Api-Key' field").
+   * A header set to null removes the SDK default.
+   */
+  defaultHeaders?: Record<string, string | null>;
+}
+
+/** Extract the visible answer: all text blocks, thinking blocks skipped. */
+function anthropicText(content: Array<{ type: string; text?: string }>): string {
+  return content
+    .filter(b => b.type === 'text' && typeof b.text === 'string')
+    .map(b => b.text as string)
+    .join('');
+}
+
+class AnthropicProtocolProvider implements AIProviderInterface {
   private client: Anthropic;
   private model: string;
+  private readonly providerName: AIProvider;
+  private readonly maxTokensFloor: number;
+  private readonly effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-  constructor(apiKey: string, model?: string) {
-    this.client = new Anthropic({ apiKey });
-    this.model = model && model.trim() ? model.trim() : config.ai.anthropic.chatModel;
+  constructor(opts: AnthropicProtocolOptions) {
+    this.client = new Anthropic({
+      apiKey: opts.apiKey,
+      ...(opts.baseURL ? { baseURL: opts.baseURL } : {}),
+      ...(opts.defaultHeaders ? { defaultHeaders: opts.defaultHeaders } : {}),
+    });
+    this.model = opts.model && opts.model.trim() ? opts.model.trim() : opts.defaultModel;
+    this.providerName = opts.providerName;
+    this.maxTokensFloor = opts.maxTokensFloor ?? 0;
+    this.effort = opts.effort;
+  }
+
+  private params(options: ChatCompletionOptions, stream: boolean) {
+    const requested = options.maxTokens ?? config.app.maxTokens;
+    const p: Record<string, unknown> = {
+      model: options.model?.trim() || this.model,
+      messages: options.messages
+        .filter(m => m.role !== 'system')
+        .map(m => ({ role: m.role, content: m.content })),
+      system: options.messages.find(m => m.role === 'system')?.content,
+      // Thinking models (MiniMax M3.1-Flash) count thinking tokens against
+      // max_tokens; floor it so a normal answer is never truncated to empty.
+      max_tokens: Math.max(requested, this.maxTokensFloor),
+      stream,
+    };
+    if (this.effort) p.output_config = { effort: this.effort };
+    return p as never;
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
     let response;
     try {
-      response = await this.client.messages.create({
-        model: options.model?.trim() || this.model,
-        messages: options.messages
-          .filter(m => m.role !== 'system')
-          .map(m => ({ role: m.role, content: m.content })),
-        system: options.messages.find(m => m.role === 'system')?.content,
-        max_tokens: options.maxTokens ?? config.app.maxTokens,
-      });
+      response = await this.client.messages.create(this.params(options, false));
     } catch (err) {
-      throw new ProviderCallError('anthropic', err);
+      throw new ProviderCallError(this.providerName, err);
     }
     return {
-      content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+      content: anthropicText(response.content as Array<{ type: string; text?: string }>),
       usage: response.usage
         ? {
             promptTokens: response.usage.input_tokens,
@@ -201,23 +253,91 @@ class AnthropicProvider implements AIProviderInterface {
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
     try {
-      const stream = this.client.messages.stream({
-        model: options.model?.trim() || this.model,
-        messages: options.messages
-          .filter(m => m.role !== 'system')
-          .map(m => ({ role: m.role, content: m.content })),
-        system: options.messages.find(m => m.role === 'system')?.content,
-        max_tokens: options.maxTokens ?? config.app.maxTokens,
-      });
+      const stream = this.client.messages.stream(this.params(options, true));
       for await (const event of stream) {
+        // Only text deltas; thinking_delta blocks are intentionally skipped.
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
           yield event.delta.text;
         }
       }
     } catch (err) {
       if (err instanceof ProviderCallError) throw err;
-      throw new ProviderCallError('anthropic', err);
+      throw new ProviderCallError(this.providerName, err);
     }
+  }
+}
+
+/** Real Anthropic (api.anthropic.com). */
+class AnthropicProvider extends AnthropicProtocolProvider {
+  constructor(apiKey: string, model?: string) {
+    super({
+      providerName: 'anthropic',
+      apiKey,
+      defaultModel: config.ai.anthropic.chatModel,
+      model,
+    });
+  }
+}
+
+
+/**
+ * MiniMax. Two mutually-exclusive wire protocols depending on which platform
+ * the API key was issued by (see config.ts):
+ *   - 'anthropic' (default): the China platform's Anthropic-compatible
+ *     endpoint https://api.minimax.cn/anthropic, auth via x-api-key, models
+ *     MiniMax-M3.1-Flash / MiniMax-M3, thinking FORCED ON for M3.1-Flash and
+ *     thinking tokens counted against max_tokens.
+ *   - 'openai': the international OpenAI-compatible endpoint (api.minimax.io).
+ * Keys are NOT interchangeable between the two platforms.
+ */
+class MiniMaxProvider implements AIProviderInterface {
+  private delegate: AIProviderInterface;
+
+  constructor(apiKey: string, model?: string) {
+    this.delegate = config.ai.minimax.protocol === 'openai'
+      ? new MiniMaxOpenAIProvider(apiKey, model)
+      : new MiniMaxAnthropicProvider(apiKey, model);
+  }
+
+  chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+    return this.delegate.chat(options);
+  }
+
+  chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
+    return this.delegate.chatStream(options);
+  }
+}
+
+/** International platform: OpenAI-compatible (api.minimax.io/v1). */
+class MiniMaxOpenAIProvider extends OpenAICompatibleProvider {
+  protected readonly providerName = 'minimax' as const;
+  constructor(apiKey: string, model?: string) {
+    super(apiKey, config.ai.minimax.baseUrl, config.ai.minimax.chatModel, model);
+  }
+}
+
+/**
+ * China platform: Anthropic-compatible (api.minimax.cn/anthropic).
+ * Reuses the Anthropic wire implementation with MiniMax's base URL plus:
+ *   - max_tokens floored at config.ai.minimax.maxTokensFloor, because
+ *     thinking tokens count toward it and a too-small budget returns
+ *     stop_reason=max_tokens with NO text at all;
+ *   - output_config.effort to control M3.1-Flash thinking depth.
+ */
+class MiniMaxAnthropicProvider extends AnthropicProtocolProvider {
+  constructor(apiKey: string, model?: string) {
+    super({
+      providerName: 'minimax',
+      apiKey,
+      baseURL: config.ai.minimax.baseUrl,
+      defaultModel: config.ai.minimax.chatModel,
+      model,
+      maxTokensFloor: config.ai.minimax.maxTokensFloor,
+      effort: config.ai.minimax.effort,
+      // api.minimax.cn requires x-api-key auth; suppress the SDK's default
+      // Authorization: Bearer header (setting a header to null removes it).
+      defaultHeaders: { 'x-api-key': apiKey, authorization: null },
+    });
   }
 }
 

@@ -1,3 +1,33 @@
+// ---- MiniMax endpoint resolution ----
+// MiniMax runs two separate, non-interoperable platforms:
+//   * China (platform.minimax.cn)     — Anthropic-protocol at
+//                                       https://api.minimax.cn/anthropic
+//                                       (auth: x-api-key; models: only
+//                                       MiniMax-M3.1-Flash / MiniMax-M3)
+//   * International (www.minimax.io)  — OpenAI-protocol at
+//                                       https://api.minimax.io/v1
+// API keys are NOT interchangeable between them. The China Anthropic endpoint
+// is the default (platform.minimax.cn/docs/api-reference/text-anthropic-api);
+// set MINIMAX_PROTOCOL=openai to use the international OpenAI-compatible one.
+export const MINIMAX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type MinimaxEffort = (typeof MINIMAX_EFFORTS)[number];
+export type MinimaxProtocol = 'anthropic' | 'openai';
+
+const minimaxProtocol: MinimaxProtocol =
+  process.env.MINIMAX_PROTOCOL === 'openai' ? 'openai' : 'anthropic';
+
+const minimaxBaseUrl =
+  process.env.MINIMAX_BASE_URL ||
+  (minimaxProtocol === 'openai'
+    ? 'https://api.minimax.io/v1'
+    : 'https://api.minimax.cn/anthropic');
+
+/** Thinking depth for MiniMax-M3.1-Flash (output_config.effort). */
+function minimaxEffort(): MinimaxEffort {
+  const raw = process.env.MINIMAX_EFFORT as MinimaxEffort | undefined;
+  return raw && (MINIMAX_EFFORTS as readonly string[]).includes(raw) ? raw : 'medium';
+}
+
 export const config = {
   // Vector database: Upstash Vector with built-in embedding model (BAAI/bge-m3).
   // Ingest/search send raw text (`data`) and Upstash embeds server-side —
@@ -28,8 +58,18 @@ export const config = {
       chatModel: 'gemini-3.8-flash',
     },
     minimax: {
-      chatModel: 'MiniMax-M3.1-Flash',
-      baseUrl: process.env.MINIMAX_BASE_URL || 'https://api.minimax.io/v1',
+      chatModel: process.env.MINIMAX_MODEL || 'MiniMax-M3.1-Flash',
+      baseUrl: minimaxBaseUrl,
+      protocol: minimaxProtocol,
+      /**
+       * MiniMax-M3.1-Flash has thinking forced ON and thinking tokens count
+       * toward max_tokens — too small a budget returns stop_reason=max_tokens
+       * with NO text. Floor the budget so a normal chat always gets an answer.
+       */
+      maxTokensFloor: 8192,
+      effort: minimaxEffort(),
+      /** Models the Anthropic-compatible endpoint accepts (all others 400). */
+      anthropicCompatModels: ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
     },
     // Nous Portal — the OpenAI-compatible gateway behind Hermes Agent, which
     // serves the Hermes models plus 400+ third-party ones.

@@ -423,9 +423,10 @@ Chat needs **your** key for the provider you pick (the server stores none). Pass
 curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"query":"总结我的记忆","credentials":{"provider":"openai","apiKey":"<YOUR_API_KEY>"}}'
 
-# MiniMax
+# MiniMax（默认中国站 Anthropic 协议；key 在 platform.minimax.cn 申请；
+#         国际站 key 需先设 MINIMAX_PROTOCOL=openai 并重新部署）
 curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"query":"总结我的记忆","credentials":{"provider":"minimax","apiKey":"<YOUR_API_KEY>","model":"MiniMax-M3"}}'
+  -d '{"query":"总结我的记忆","credentials":{"provider":"minimax","apiKey":"<YOUR_API_KEY>"}}'
 
 # Hermes / Nous Portal (any gateway model id, vendor/model form)
 curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -433,6 +434,12 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 ```
 
 `provider` accepts `openai` | `anthropic` | `google` | `minimax` | `nous`, plus the aliases `hermes` and `nous-portal` (both → Nous Portal). Unknown providers get a `400` listing the supported names.
+
+> **About MiniMax**: MiniMax 有两套互不相通的平台，API key 不能混用：
+> - **中国站**（platform.minimax.cn 申请 key）——Anthropic 协议，`https://api.minimax.cn/anthropic/v1/messages`，`x-api-key` 认证。**本服务默认走这条**；仅支持 `MiniMax-M3.1-Flash` / `MiniMax-M3`；`M3.1-Flash` 强制开启 thinking（thinking token 计入 `max_tokens`，服务端已把下限提到 8192；thinking 内容不会混入回复正文）；思考深度用 `MINIMAX_EFFORT`（low/medium/high/xhigh/max，默认 medium）调节。
+> - **国际站**（www.minimax.io 申请 key）——OpenAI 协议，`https://api.minimax.io/v1`。切换方法：Vercel 环境变量设 `MINIMAX_PROTOCOL=openai`（如需自定义再设 `MINIMAX_BASE_URL`），重新部署。
+>
+> 其他环境变量：`MINIMAX_MODEL`（默认模型 id）。上游报错时 chat 接口返回 502 + 真实原因 + 排查提示。
 
 > **About "Hermes"**: `hermes` routes to the Nous Research Portal gateway (`https://inference-api.nousresearch.com/v1`), which is the OpenAI-compatible endpoint Hermes Agent itself uses. The Hermes-branded model ids (`Hermes-4-70B`, `Hermes-4-405B`) are **retired** on that gateway, so pass a current catalog id via `credentials.model` (default `z-ai/glm-5.3`). Full catalog: `GET https://inference-api.nousresearch.com/v1/models`.
 
