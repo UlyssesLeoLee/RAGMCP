@@ -306,7 +306,7 @@ export function MemoryLibrary() {
           <div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6">
             <h3 className="text-lg font-semibold text-gray-900 mb-2">删除这条记忆？</h3>
             <p className="text-sm text-gray-600 mb-4 break-all font-mono">{confirmDelete}</p>
-            <p className="text-sm text-gray-500 mb-4">该文档的所有分块都会被删除，且无法通过界面恢复。</p>
+            <p className="text-sm text-gray-500 mb-4">该文档的所有分块都会被删除，且无法通过界面恢复。删除后会记录墓碑，自动导入不会把它重新导回；如需彻底回滚请使用压缩归档或转存 restore。</p>
             <div className="flex justify-end gap-2">
               <button onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-sm bg-gray-100 rounded-lg">
                 取消
