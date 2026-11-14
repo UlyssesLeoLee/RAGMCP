@@ -40,6 +40,7 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 |--------|---------|
 | claude.ai | Settings → Connectors → Add custom connector → 填 URL → OAuth 授权页用 owner Google 账号登录并点「批准」 |
 | ChatGPT | Connectors（Developer Mode）→ Add → 填 URL → OAuth |
+| Codex CLI | `codex mcp add ragmcp --url https://vercel-rag-gateway.vercel.app/mcp` 然后 `codex mcp login ragmcp`（OAuth，浏览器点批准）|
 | Claude Code | `claude mcp add --transport http ragmcp https://vercel-rag-gateway.vercel.app/mcp --header "Authorization: Bearer $TOKEN"` |
 | Hermes / Gemini CLI | mcp 配置加 `{"url":"https://vercel-rag-gateway.vercel.app/mcp","headers":{"Authorization":"Bearer $TOKEN"}}` |
 
