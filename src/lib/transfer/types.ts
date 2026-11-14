@@ -53,6 +53,8 @@ export interface TransferStats {
   skippedDuplicates: number;
   /** Doc ids skipped because they were compacted+pruned (tombstoned, C1). */
   skippedCompacted: number;
+  /** Doc ids skipped because the owner edited them (user edit wins, M1). */
+  skippedEdited: number;
   skippedOutOfRange: number;
   skippedShort: number;
   chunks: number;

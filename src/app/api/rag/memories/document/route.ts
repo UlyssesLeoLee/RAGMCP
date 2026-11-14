@@ -3,6 +3,7 @@ import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { createVectorStore } from '@/lib/vector/store';
 import { reassembleOriginal, chunkWithOffsets } from '@/lib/utils/chunking';
 import { redactSecrets } from '@/lib/transfer/identity';
+import { editedAdd } from '@/lib/compact/state';
 import { config } from '@/lib/config';
 import { z } from 'zod';
 
@@ -34,6 +35,8 @@ interface LoadedDoc {
   content: string;
   metadata: Record<string, unknown>;
   chunkCount: number;
+  /** all existing chunk vector ids (used to delete stale chunks after edit) */
+  chunkIds: string[];
 }
 
 async function loadDocument(vectorId: string): Promise<LoadedDoc | null> {
@@ -68,6 +71,7 @@ async function loadDocument(vectorId: string): Promise<LoadedDoc | null> {
     content,
     metadata: rows[0]?.metadata ?? {},
     chunkCount: rows.length,
+    chunkIds: rows.map(r => r.id),
   };
 }
 
@@ -141,7 +145,9 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'content produced no chunks' }, { status: 400 });
     }
 
-    // Preserve document identity + bookkeeping metadata; refresh chunk fields.
+    // S1: keep ALL existing metadata (runId, transferredAt, platform fields
+    // imported via extraMetadata, kind/compactedFrom …); only the chunk-derived
+    // fields are overwritten.
     const m = doc.metadata;
     const now = Date.now();
     const store = createVectorStore();
@@ -149,16 +155,7 @@ export async function PUT(request: NextRequest) {
       id: `${doc.base}-chunk-${i}`,
       content: c.text,
       metadata: {
-        source: m.source,
-        documentId: m.documentId,
-        role: m.role,
-        nativeId: m.nativeId,
-        tsFrom: m.tsFrom,
-        tsTo: m.tsTo,
-        tsMissing: m.tsMissing,
-        channel: m.channel,
-        kind: m.kind,
-        compactedFrom: m.compactedFrom,
+        ...m,
         sourceType,
         chunkIndex: i,
         totalChunks: chunks.length,
@@ -171,16 +168,36 @@ export async function PUT(request: NextRequest) {
       } as Record<string, unknown>,
     }));
 
-    // Delete-before-rewrite (R1-note pattern): prevents orphan chunks when
-    // the new content needs fewer chunks than the old.
-    await store.deleteByPrefix(doc.prefix);
+    // M2: upsert FIRST (same ids overwrite in place — no empty window, and a
+    // failed upsert leaves the old document intact), THEN delete surplus old
+    // chunks when the edit shortened the doc. Worst case of a failed delete
+    // is orphan chunks with chunkIndex >= totalChunks, which readers filter.
     await store.upsert(vectors);
+    const newIds = new Set(vectors.map(v => v.id));
+    const stale = doc.chunkIds.filter(id => !newIds.has(id));
+    if (stale.length > 0) {
+      for (let i = 0; i < stale.length; i += 500) {
+        await store.delete(stale.slice(i, i + 500));
+      }
+    }
+
+    // M1: user edits are authoritative — record the doc in the edited set so
+    // a later transfer of the ORIGINAL item is skipped (skippedEdited)
+    // instead of silently re-writing the old content back over the edit.
+    const docId = typeof m.documentId === 'string' ? m.documentId : null;
+    const source = typeof m.source === 'string' ? m.source : null;
+    if (docId && source) {
+      await editedAdd(source, [docId]).catch(() => {
+        // best-effort: Redis hiccup must not fail the edit itself
+      });
+    }
 
     return NextResponse.json({
       success: true,
       data: {
-        documentId: typeof m.documentId === 'string' ? m.documentId : null,
+        documentId: docId,
         chunks: chunks.length,
+        staleChunksRemoved: stale.length,
         redacted,
         editedAt: now,
       },

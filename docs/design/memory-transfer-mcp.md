@@ -638,6 +638,14 @@ executor 现对所有非 capture 通道执行 `advanceWatermark` + `appendRun`�
 - `DELETE ?documentId=<摘要docId>`：借助 D1 反向索引取成员集合，HDEL map 中指向该摘要的条目（原件恢复可压缩资格）；rev 键一并删除；
 - DoD：**清空来源后重新导入，全部条目重新入库（skippedCompacted=0）**（实测）。
 
+**v4.2 复审追加（UI 编辑通道，M1/M2/S1–S3，已随实现落实）**：
+- **M1（必改）用户编辑优先于原条目**：编辑把 docId 写入 `ragmcp:compact:edited:{sourceId}`（SET，复用墓碑 KV 机制）；executor 判重时 edited 视同已存在 → `skippedEdited`，`restore:true` 旁路；否则编辑使分块变短后，下次转存原文会走 someExist→deleteByPrefix→写回原文，静默吃掉编辑。`DELETE ?source=` 的 D3 清扫同步清 edited 集合；
+- **M2（必改）编辑写库顺序反转**：先 `upsert`（同 id 原地覆盖，无空窗、upsert 失败旧文档完好），再删除多余旧分块（loadDocument 已持有全部旧 chunkIds）；最坏情况是删除失败留下 chunkIndex≥totalChunks 的孤儿，读取侧按 totalChunks 过滤；
+- S1：编辑重建 metadata 改为 `{...原有全部字段, 仅覆盖分块字段, editedAt}`，不再丢 runId/transferredAt/平台自定义字段；
+- S2：`DELETE ?documentId=` 对转存来源文档同步 `tombstoneAdd`，防止自动导入把用户删掉的记忆导回来；
+- S3：无 source 元数据的 ingest 文档按 documentId filter 删除照旧生效，不适用墓碑（非转存管理）。
+- 摘要文档（kind=summary）可编辑：`compactedFrom` 保留作溯源，`editedAt` 标记其不再是逐字摘要，无需额外处理（复审结论①）。
+
 **D4：analyze 跨批持久化簇状态；apply 前重校验；单活动报告锁**
 - 近邻查询覆盖整个来源（不限于当前批），第 k 批文档会并入第 1 批的簇 → **并查集 parent 表与簇大小存入 report**，簇上限 20 按全局计；
 - analyze→apply 之间可能发生新传输/删除 → **apply 逐簇前重校验**：成员已不存在（vector fetch 确认）或已被其他 report 映射（map HGET 已有值且非本报告）的簇整体跳过，记入报告 `skippedClusters`；

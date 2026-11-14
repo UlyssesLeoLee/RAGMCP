@@ -27,7 +27,7 @@ import {
   appendRun,
   recordCaptureActivity,
 } from './source-state';
-import { tombstoneHas } from '@/lib/compact/state';
+import { tombstoneHas, editedHas } from '@/lib/compact/state';
 
 export interface TransferOptions {
   request: TransferRequest;
@@ -66,7 +66,7 @@ const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 function emptyStats(): TransferStats {
   return {
     ingested: 0, reupserted: 0, skippedDuplicates: 0, skippedCompacted: 0,
-    skippedOutOfRange: 0, skippedShort: 0, chunks: 0, redacted: 0,
+    skippedEdited: 0, skippedOutOfRange: 0, skippedShort: 0, chunks: 0, redacted: 0,
   };
 }
 
@@ -221,6 +221,12 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
   const tombstoned = !request.restore && prepared.length > 0
     ? await tombstoneHas(sourceId, prepared.map(p => p.docId))
     : new Set<string>();
+  // M1: owner-edited documents are authoritative — a re-sent original must
+  // NOT reupsert over the edit (which would silently restore old content
+  // whenever the edit shortened the doc). restore:true bypasses (rollback).
+  const edited = !request.restore && prepared.length > 0
+    ? await editedHas(sourceId, prepared.map(p => p.docId))
+    : new Set<string>();
 
   // Two items in one batch could share a docId (identical content+source):
   // keep the first, count the rest as duplicates.
@@ -231,6 +237,7 @@ export async function executeTransfer(opts: TransferOptions): Promise<TransferRe
     if (seenDocs.has(p.docId)) { stats.skippedDuplicates += 1; continue; }
     seenDocs.add(p.docId);
     if (tombstoned.has(p.docId)) { stats.skippedCompacted += 1; continue; }
+    if (edited.has(p.docId)) { stats.skippedEdited += 1; continue; }
     const ids = idsByDoc.get(p.docId)!;
     const allExist = ids.length > 0 && ids.every(id => existing.has(id));
     if (allExist) {
