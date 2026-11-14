@@ -379,7 +379,7 @@ v2 的错误（fetch 裸 docId 永远查不到 → 计数恒 0；只查 chunk-0 
 }
 ```
 
-仅 daily/interval，无 cron。修改立即生效；`enabled=false` 跳过 Due 但保留水位线与 Run；`capturePrompts` 与 `enabled` 正交（调度停了采集开关仍可开）。
+仅 daily/interval，无 cron。修改立即生效；`enabled=false` 跳过 Due 但保留水位线与 Run；`capturePrompts` 与 `enabled` 正交（调度停了采集开关仍可开）。**默认全关**（`emptySourceState`: enabled=false, schedule=null, capturePrompts=false，2026-11-14 用户确认）：个人库不允许任何来源在未显式打开前自动导入；开关入口 = REST PUT / MCP `set_transfer_schedule` / CLI `scripts/transfer-schedule.mjs`。
 
 ### 6.4 Due 计算（读取时，纯函数）`[v2-B2]`
 
