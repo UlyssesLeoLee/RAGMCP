@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { RAGService } from '@/lib/rag/service';
 import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { SOURCE_ID_RE } from '@/lib/transfer/identity';
-import { wipeSourceCompactionState, mapDeleteSummary } from '@/lib/compact/state';
+import { wipeSourceCompactionState, mapDeleteSummary, tombstoneAdd } from '@/lib/compact/state';
 import { z } from 'zod';
 
 /**
@@ -142,15 +142,22 @@ export async function DELETE(request: NextRequest) {
 
     // D3: keep compaction state consistent with the vectors.
     if (field === 'source') {
-      // Wiping a source clears tombstones/map/rev/reports/lock so a later
-      // re-import is not silently eaten by skippedCompacted.
+      // Wiping a source clears tombstones/map/rev/edited/reports/lock so a
+      // later re-import is not silently eaten by skippedCompacted.
       await wipeSourceCompactionState(parsed.data.source!);
     } else if (docSource) {
       // Deleting a summary document releases its members (map HDEL via the
       // reverse index) so originals become compactable again. No-op when the
       // document was never a summary.
       await mapDeleteSummary(docSource, parsed.data.documentId!);
+      // S2: tombstone the deleted doc — with auto-import enabled, the next
+      // transfer of the same item must not silently re-import it. A
+      // restore:true import still bypasses this (rollback semantics).
+      await tombstoneAdd(docSource, [parsed.data.documentId!]);
     }
+    // S3 note: ingest documents (uuid docId, metadata lookup may miss the
+    // source) are still deleted by the documentId filter above; they are not
+    // transfer-managed, so no tombstone applies.
     const info = await ragService.stats();
 
     return NextResponse.json({
