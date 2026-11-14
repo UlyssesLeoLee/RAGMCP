@@ -3,6 +3,24 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
+/**
+ * Wraps any error thrown while calling an upstream AI provider so the route
+ * layer can distinguish provider failures (surface a redacted upstream
+ * message + actionable hint) from our own pipeline failures (generic 500).
+ * The cause is kept for mapping only — never logged raw (401 bodies can
+ * embed key fragments).
+ */
+export class ProviderCallError extends Error {
+  readonly provider: AIProvider;
+  readonly cause: unknown;
+  constructor(provider: AIProvider, cause: unknown) {
+    super(`provider call failed: ${provider}`);
+    this.name = 'ProviderCallError';
+    this.provider = provider;
+    this.cause = cause;
+  }
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -67,6 +85,8 @@ export function createAIProvider(
 abstract class OpenAICompatibleProvider implements AIProviderInterface {
   protected client: OpenAI;
   protected model: string;
+  /** Canonical provider name, used when wrapping upstream errors. */
+  protected abstract readonly providerName: AIProvider;
 
   constructor(apiKey: string, baseURL: string, defaultModel: string, model?: string) {
     this.client = new OpenAI({ apiKey, baseURL });
@@ -74,13 +94,18 @@ abstract class OpenAICompatibleProvider implements AIProviderInterface {
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-    const response = await this.client.chat.completions.create({
-      model: options.model?.trim() || this.model,
-      messages: options.messages,
-      temperature: options.temperature ?? config.app.temperature,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-      stream: false,
-    });
+    let response;
+    try {
+      response = await this.client.chat.completions.create({
+        model: options.model?.trim() || this.model,
+        messages: options.messages,
+        temperature: options.temperature ?? config.app.temperature,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+        stream: false,
+      });
+    } catch (err) {
+      throw new ProviderCallError(this.providerName, err);
+    }
     return {
       content: response.choices[0]?.message?.content || '',
       usage: response.usage
@@ -94,27 +119,34 @@ abstract class OpenAICompatibleProvider implements AIProviderInterface {
   }
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-    const stream = await this.client.chat.completions.create({
-      model: options.model?.trim() || this.model,
-      messages: options.messages,
-      temperature: options.temperature ?? config.app.temperature,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-      stream: true,
-    });
-    for await (const chunk of stream) {
-      const content = chunk.choices[0]?.delta?.content;
-      if (content) yield content;
+    try {
+      const stream = await this.client.chat.completions.create({
+        model: options.model?.trim() || this.model,
+        messages: options.messages,
+        temperature: options.temperature ?? config.app.temperature,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+        stream: true,
+      });
+      for await (const chunk of stream) {
+        const content = chunk.choices[0]?.delta?.content;
+        if (content) yield content;
+      }
+    } catch (err) {
+      if (err instanceof ProviderCallError) throw err;
+      throw new ProviderCallError(this.providerName, err);
     }
   }
 }
 
 class OpenAIProvider extends OpenAICompatibleProvider {
+  protected readonly providerName = 'openai' as const;
   constructor(apiKey: string, model?: string) {
     super(apiKey, config.ai.openai.baseUrl, config.ai.openai.chatModel, model);
   }
 }
 
 class MiniMaxProvider extends OpenAICompatibleProvider {
+  protected readonly providerName = 'minimax' as const;
   constructor(apiKey: string, model?: string) {
     super(apiKey, config.ai.minimax.baseUrl, config.ai.minimax.chatModel, model);
   }
@@ -126,6 +158,7 @@ class MiniMaxProvider extends OpenAICompatibleProvider {
  * `credentials.model`.
  */
 class NousProvider extends OpenAICompatibleProvider {
+  protected readonly providerName = 'nous' as const;
   constructor(apiKey: string, model?: string) {
     super(apiKey, config.ai.nous.baseUrl, config.ai.nous.chatModel, model);
   }
@@ -141,14 +174,19 @@ class AnthropicProvider implements AIProviderInterface {
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
-    const response = await this.client.messages.create({
-      model: options.model?.trim() || this.model,
-      messages: options.messages
-        .filter(m => m.role !== 'system')
-        .map(m => ({ role: m.role, content: m.content })),
-      system: options.messages.find(m => m.role === 'system')?.content,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-    });
+    let response;
+    try {
+      response = await this.client.messages.create({
+        model: options.model?.trim() || this.model,
+        messages: options.messages
+          .filter(m => m.role !== 'system')
+          .map(m => ({ role: m.role, content: m.content })),
+        system: options.messages.find(m => m.role === 'system')?.content,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+      });
+    } catch (err) {
+      throw new ProviderCallError('anthropic', err);
+    }
     return {
       content: response.content[0]?.type === 'text' ? response.content[0].text : '',
       usage: response.usage
@@ -162,18 +200,23 @@ class AnthropicProvider implements AIProviderInterface {
   }
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
-    const stream = this.client.messages.stream({
-      model: options.model?.trim() || this.model,
-      messages: options.messages
-        .filter(m => m.role !== 'system')
-        .map(m => ({ role: m.role, content: m.content })),
-      system: options.messages.find(m => m.role === 'system')?.content,
-      max_tokens: options.maxTokens ?? config.app.maxTokens,
-    });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-        yield event.delta.text;
+    try {
+      const stream = this.client.messages.stream({
+        model: options.model?.trim() || this.model,
+        messages: options.messages
+          .filter(m => m.role !== 'system')
+          .map(m => ({ role: m.role, content: m.content })),
+        system: options.messages.find(m => m.role === 'system')?.content,
+        max_tokens: options.maxTokens ?? config.app.maxTokens,
+      });
+      for await (const event of stream) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          yield event.delta.text;
+        }
       }
+    } catch (err) {
+      if (err instanceof ProviderCallError) throw err;
+      throw new ProviderCallError('anthropic', err);
     }
   }
 }
@@ -193,17 +236,27 @@ class GoogleProvider implements AIProviderInterface {
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
     const prompt = options.messages.map(m => `${m.role}: ${m.content}`).join('\n');
-    const result = await this.getModel(options.model).generateContent(prompt);
-    const response = await result.response;
+    let response;
+    try {
+      const result = await this.getModel(options.model).generateContent(prompt);
+      response = await result.response;
+    } catch (err) {
+      throw new ProviderCallError('google', err);
+    }
     return { content: response.text(), usage: undefined };
   }
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
     const prompt = options.messages.map(m => `${m.role}: ${m.content}`).join('\n');
-    const result = await this.getModel(options.model).generateContentStream(prompt);
-    for await (const chunk of result.stream) {
-      const text = chunk.text();
-      if (text) yield text;
+    try {
+      const result = await this.getModel(options.model).generateContentStream(prompt);
+      for await (const chunk of result.stream) {
+        const text = chunk.text();
+        if (text) yield text;
+      }
+    } catch (err) {
+      if (err instanceof ProviderCallError) throw err;
+      throw new ProviderCallError('google', err);
     }
   }
 }
