@@ -46,7 +46,9 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" \
 
 接入后 agent 获得 8 个工具：**`recall_memories`（任务开始时调它——多面检索 + 融合去重 + 预算内注入就绪文本，无相关记忆会明说）** / `search_memories`（单查询深挖）/ `add_memory` / `list_memories` / `transfer_memories`（批量写，幂等）/ `get_transfer_schedule` / `set_transfer_schedule`（定期同步配置）/ `get_pending_transfers`（哪些来源该同步了）。
 
-**记忆压缩**：`node scripts/compact-memories.mjs --source chatgpt`（分析→蒸馏→apply，`--prune` 需显式加）或 `POST /api/rag/compact`，详见 §8。
+**自动导入默认关闭**（个人库安全默认）：`RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --source chatgpt --enable --daily 03:00` 打开某来源的定期导入，`--disable` 关闭，详见 §6。
+
+**记忆压缩**（查既存→压缩→差分导入）：`RAG_API_TOKEN="$TOKEN" node scripts/compact-memories.mjs --source chatgpt`（分析→蒸馏→apply，`--prune` 需显式加）或 `POST /api/rag/compact`，详见 §8。
 
 **网页**：打开首页用 owner Google 账号登录即可聊天；右上「⚙ Set key」为当前标签页设置平台 key。
 
@@ -360,6 +362,29 @@ curl "$RAG/rag/transfers?sourceId=chatgpt" -H "Authorization: Bearer $TOKEN"
 
 要点：`source` 命名规则 `^[a-z][a-z0-9-]{0,63}$`；单条 ≤100KB、单批 ≤500 条；写入前自动脱敏密钥（sk-/ghp_/AKIA/JWT/PEM 等 → `[REDACTED:*]`）；`capturePrompts` 开关由服务端裁决（关闭时上报返回 `202 ignored`），配合 UI 签发的 **scoped capture token**（只能写单来源的采集通道）给各机器的 hook 使用。
 
+**自动导入默认关闭**（个人库设计）：每个来源初始 `enabled=false`、无调度、`capturePrompts=false`——不打开开关就不会有任何自动/定期导入。用命令打开：
+
+```bash
+# 查看所有来源的自动导入状态
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --list
+
+# 打开某来源的自动导入（每天 03:00 上海时区）
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs \
+  --source chatgpt --enable --daily 03:00
+
+# 或按小时间隔；也可单独控制提示词采集开关
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --source chatgpt --enable --every-hours 6
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --source chatgpt --capture on
+
+# 关闭自动导入
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --source chatgpt --disable
+
+# 查看哪些来源到期该同步
+RAG_API_TOKEN="$TOKEN" node scripts/transfer-schedule.mjs --pending
+```
+
+Agent（MCP）也可以用 `set_transfer_schedule` 工具开关自动导入；`get_pending_transfers` 告诉它哪些来源该手动推一次（推不推送由 agent/用户决定——服务端没有后台任务，到期只是"读取时算出来该同步了"）。
+
 ### 7. Agent Memory Recall (`/api/rag/recall`)
 
 Task-level memory lookup for agents — no AI key needed. Fans out `task` + up to 5 `facets` as parallel semantic queries, filters by `minScore` (default 0.5), aggregates per document, fuses rankings (RRF), prefers compaction summaries, boosts recency (30-day half-life, capped +10%), and trims to a `tokenBudget` (default 1500, max 8000, CJK-weighted estimate). Returns an injection-ready text block (untrusted-data banner, header-forging chars escaped) plus structured `results`. When nothing passes `minScore`, returns `empty: true` instead of noise.
@@ -410,6 +435,12 @@ curl "$RAG/rag/compact/archive?reportId=cr_..." -H "Authorization: Bearer $TOKEN
 # Compaction run history
 curl "$RAG/rag/compact?sourceId=chatgpt" -H "Authorization: Bearer $TOKEN"
 ```
+
+**Agent 驱动的"查既存 → 压缩 → 只进差分"工作流**（压缩即差分导入：摘要是新 document，原件不动；重复执行幂等）：
+1. `recall_memories(task=…)` / `list_memories(prefix="<source>:")` — 查既存内容；
+2. REST 四步（analyze → consolidate → apply）— 近重复聚簇、LLM 蒸馏、摘要入库并映射原件；
+3. 可选 `prune`（confirm + 归档）删除已被摘要覆盖的原件；
+4. 之后 agent 的 `recall_memories` 自动优先返回摘要（被压缩原件在摘要在场时不再注入）。
 
 CLI 一把梭（内部循环各 phase 直至完成）：
 
@@ -596,7 +627,8 @@ src/
     └── rag/recall.ts                     # Recall pipeline (pure core + fan-out)
 scripts/
 ├── migrate-vector-ids.mjs                # One-time legacy vector-id migration
-└── compact-memories.mjs                  # Compaction CLI (loops all phases)
+├── compact-memories.mjs                  # Compaction CLI (loops all phases)
+└── transfer-schedule.mjs                 # Auto-import switch CLI (default OFF)
 ```
 
 > **Roadmap** (design v4.1, `docs/design/memory-transfer-mcp.md`): G8 Agent 记忆召回与 G7 记忆压缩均已实现上线；P2–P4（平台连接器、导出/同步、UI 面板）见设计文档分期。
