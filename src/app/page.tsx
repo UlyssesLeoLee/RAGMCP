@@ -4,14 +4,16 @@ import { useState } from 'react'
 import { ChatInterface } from '@/components/ChatInterface'
 import { MemoryLibrary } from '@/components/MemoryLibrary'
 import { TransferPanel } from '@/components/TransferPanel'
+import { ConnectionsPanel } from '@/components/ConnectionsPanel'
 import { useSession, signIn, signOut } from 'next-auth/react'
 
-type Tab = 'chat' | 'memories' | 'transfers'
+type Tab = 'chat' | 'memories' | 'transfers' | 'connections'
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'chat', label: '对话' },
   { id: 'memories', label: '记忆库' },
   { id: 'transfers', label: '自动导入' },
+  { id: 'connections', label: '接入管理' },
 ]
 
 export default function Home() {
@@ -107,6 +109,7 @@ export default function Home() {
             {tab === 'chat' && <ChatInterface />}
             {tab === 'memories' && <MemoryLibrary />}
             {tab === 'transfers' && <TransferPanel />}
+            {tab === 'connections' && <ConnectionsPanel />}
           </>
         )}
       </div>

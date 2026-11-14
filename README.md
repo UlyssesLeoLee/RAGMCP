@@ -455,7 +455,9 @@ RAG_API_TOKEN=<你的 RAG_API_TOKEN> AI_API_KEY=<平台key> node scripts/compact
 
 ### 9. MCP Server (`/mcp`)
 
-Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。工具：`recall_memories`（任务级召回，首选）、`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
+Streamable HTTP，两种凭证：**静态 Bearer**（CLI 客户端，`RAG_API_TOKEN`）或 **OAuth 2.1**（claude.ai / ChatGPT 网页连接器，授权页仅 owner 可批准，PKCE S256，refresh 轮换）。
+
+> **为什么 OAuth 客户端"没让登录就通过了"？** MCP 端点始终要求凭证（无凭证一律 401）。OAuth 客户端只需**首次**在浏览器授权一次；若浏览器已有本站 owner 会话，授权页不再要求 Google 登录，点「批准」即完成。之后客户端持有 30 天滚动 refresh token，重连**静默续期**，不会再出现任何登录界面。已授权客户端可在 Web UI「接入管理」查看与吊销（吊销后必须重新授权）。CLI 类客户端则直接用 `RAG_API_TOKEN` 作 Bearer——它就是 token，只是由客户端配置代填，不需要你每次输入。工具：`recall_memories`（任务级召回，首选）、`search_memories`、`add_memory`、`list_memories`、`transfer_memories`、`get_transfer_schedule`、`set_transfer_schedule`、`get_pending_transfers`。`replace`（先删后写）不经 MCP 暴露，仅 REST/UI。
 
 ### 10. List Providers & Models
 
@@ -544,11 +546,12 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 
 ## Web UI
 
-用 owner Google 账号登录首页，三个标签页：
+用 owner Google 账号登录首页，四个标签页：
 
 - **对话**：provider 下拉（OpenAI / Anthropic / Google / MiniMax / Nous(Hermes)）；先点 **⚙ Set key** 粘贴该平台的 key（只存当前标签页 sessionStorage，随每次请求发送）。存/搜/浏览记忆都不需要 key。
 - **记忆库**：一览（分页 + 来源前缀过滤 + 总数）、语义查询（top20 + 相关度）；每条记忆可**编辑**（弹窗展示重组后的原文，保存时自动脱敏、重新切分重建向量，documentId/source/ts 等身份保持不变）和**删除**（确认弹窗，按文档删全部分块）。
 - **自动导入**：每来源的自动导入总开关（**默认全关**）、调度配置（每天定点 / 小时间隔）、同步区间模式与滚动天数、提示词采集开关、水位线与采集统计、到期标记；可添加新来源（添加后自动导入保持关闭）。
+- **接入管理**：MCP 端点复制、两种凭证说明（静态 Bearer / OAuth）、**已授权 OAuth 客户端列表**（名称、回调、授权时间、最近使用）与一键吊销（吊销后该客户端必须重新走浏览器授权）、提示词采集 token 的签发/吊销。
 
 编辑接口 `GET/PUT /api/rag/memories/document`（owner REST/UI 专用，不经 MCP）：PUT 以任一 chunk 的 vectorId 定位整个文档，`{vectorId, content}` 即可改写内容。
 
@@ -620,7 +623,8 @@ src/
 ├── components/
 │   ├── ChatInterface.tsx                 # Chat UI with per-tab AI key input
 │   ├── MemoryLibrary.tsx                 # Browse/search/edit/delete memories UI
-│   └── TransferPanel.tsx                 # Auto-import toggle + schedule config UI
+│   ├── TransferPanel.tsx                 # Auto-import toggle + schedule config UI
+│   └── ConnectionsPanel.tsx              # 接入管理: OAuth clients + revoke + capture tokens
 └── lib/
     ├── auth.ts                           # NextAuth config (owner-only, PKCE cookie 1h)
     ├── api-auth.ts                       # requireOwner gate (Bearer + session)
