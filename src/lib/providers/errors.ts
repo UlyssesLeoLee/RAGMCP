@@ -64,7 +64,7 @@ const MAX_MSG = 400;
 /** Region-mismatch guidance is the single most common MiniMax failure. */
 function hintFor(provider: AIProvider, status: number | null): string | undefined {
   if (provider === 'minimax' && (status === 401 || status === 403)) {
-    return 'MiniMax 有两套互不相通的平台：中国站（platform.minimax.cn 申请密钥，走 Anthropic 协议 https://api.minimax.cn/anthropic，本服务默认）与国际站（www.minimax.io 申请密钥，走 OpenAI 协议 https://api.minimax.io/v1，需设 MINIMAX_PROTOCOL=openai）。请确认你的 key 是在哪边申请的：国际站 key 配到本站会被拒。中国站 key 还请注意 api.minimax.cn 走 x-api-key 认证。';
+    return 'MiniMax 有两套互不相通的平台：中国站（platform.minimax.cn 申请密钥，走 Anthropic 协议 https://api.minimax.cn/anthropic，本服务默认）与国际站（www.minimax.io 申请密钥，走 OpenAI 协议 https://api.minimax.io/v1，需设 MINIMAX_PROTOCOL=openai）。请确认你的 key 是在哪边申请的：国际站 key 配到中国站端点会被拒。中国站 key 还请注意 api.minimax.cn 走 x-api-key 认证。';
   }
   if (provider === 'minimax' && status === 400) {
     return 'MiniMax Anthropic 兼容端点只支持 MiniMax-M3.1-Flash / MiniMax-M3；M3.1-Flash 强制开启 thinking（传 disabled 会 400），thinking token 计入 max_tokens。其他模型请改用国际站 OpenAI 协议（MINIMAX_PROTOCOL=openai）。';

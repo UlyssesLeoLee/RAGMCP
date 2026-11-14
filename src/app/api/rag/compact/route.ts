@@ -66,6 +66,19 @@ function parseTs(v: number | string | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * consolidate serializes LLM calls (one per cluster). With thinking models a
+ * single call can take tens of seconds, so raise this route from the 10s
+ * default to 60s — the maximum the current Hobby plan allows (Pro permits
+ * 300s; raise this if the project is ever upgraded).
+ *
+ * The real protection is not the number: reports are checkpointed after every
+ * cluster, so a timeout resumes where it stopped instead of redoing the batch
+ * (Opus review of 57c310c). Callers should keep maxClusters small (2-3) for
+ * thinking models and loop, as scripts/compact-memories.mjs already does.
+ */
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
   const gate = await requireOwner(request);
   if (!gate.ok) {

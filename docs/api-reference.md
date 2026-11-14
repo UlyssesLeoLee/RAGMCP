@@ -436,10 +436,12 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 `provider` accepts `openai` | `anthropic` | `google` | `minimax` | `nous`, plus the aliases `hermes` and `nous-portal` (both → Nous Portal). Unknown providers get a `400` listing the supported names.
 
 > **About MiniMax**: MiniMax 有两套互不相通的平台，API key 不能混用：
-> - **中国站**（platform.minimax.cn 申请 key）——Anthropic 协议，`https://api.minimax.cn/anthropic/v1/messages`，`x-api-key` 认证。**本服务默认走这条**；仅支持 `MiniMax-M3.1-Flash` / `MiniMax-M3`；`M3.1-Flash` 强制开启 thinking（thinking token 计入 `max_tokens`，服务端已把下限提到 8192；thinking 内容不会混入回复正文）；思考深度用 `MINIMAX_EFFORT`（low/medium/high/xhigh/max，默认 medium）调节。
+> - **中国站**（platform.minimax.cn 申请 key）——Anthropic 协议，`https://api.minimax.cn/anthropic/v1/messages`，`x-api-key` 认证。**本服务默认走这条**；仅支持 `MiniMax-M3.1-Flash` / `MiniMax-M3`；`M3.1-Flash` 强制开启 thinking（thinking token 计入 `max_tokens`，服务端已把下限提到 8192；thinking 内容不会混入回复正文）；思考深度用 `MINIMAX_EFFORT`（low/medium/high/xhigh/max，默认 medium）调节，**仅对 M3.1-Flash 发送**（M3 是否接受该字段无官方说明，故不发）。`temperature` 上游忽略，服务端不再发送。传入这两个模型以外的 `credentials.model` 会直接返回 `502` + 支持列表，不浪费一次上游往返。
 > - **国际站**（www.minimax.io 申请 key）——OpenAI 协议，`https://api.minimax.io/v1`。切换方法：Vercel 环境变量设 `MINIMAX_PROTOCOL=openai`（如需自定义再设 `MINIMAX_BASE_URL`），重新部署。
 >
 > 其他环境变量：`MINIMAX_MODEL`（默认模型 id）。上游报错时 chat 接口返回 502 + 真实原因 + 排查提示。
+>
+> **超时说明**：chat 与 compact 路由的 `maxDuration` 设为 60s（当前 Hobby 计划上限）。thinking 模型单次调用可达数十秒，因此 compact consolidate 每完成一个簇就落盘一次报告——即使超时也能从断点续跑，不会整批重来。用 thinking 模型压缩时建议把 `maxClusters` 调小到 2–3 并循环调用（`scripts/compact-memories.mjs` 已是这个行为）。
 
 > **About "Hermes"**: `hermes` routes to the Nous Research Portal gateway (`https://inference-api.nousresearch.com/v1`), which is the OpenAI-compatible endpoint Hermes Agent itself uses. The Hermes-branded model ids (`Hermes-4-70B`, `Hermes-4-405B`) are **retired** on that gateway, so pass a current catalog id via `credentials.model` (default `z-ai/glm-5.3`). Full catalog: `GET https://inference-api.nousresearch.com/v1/models`.
 
