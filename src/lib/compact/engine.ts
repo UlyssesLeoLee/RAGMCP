@@ -275,6 +275,10 @@ export async function phaseConsolidate(input: {
       if (texts.length === 0) {
         cluster.consolidateError = 'members-missing';
         done += 1;
+        // Checkpoint this outcome too, otherwise a later slow cluster hitting
+        // the function limit would lose it.
+        report.consolidateDone = report.clusters.filter(c => c.summaryText || c.consolidateError).length;
+        await saveReport(report);
         continue;
       }
       const joined = texts.map(t => t.text).join('\n\n---\n\n').slice(0, CONSOLIDATE_MAX_CHARS);
@@ -313,6 +317,14 @@ export async function phaseConsolidate(input: {
       }
     }
     done += 1;
+    // Checkpoint after EVERY cluster. Thinking models (MiniMax M3.1-Flash)
+    // make each call much slower, so a long batch can hit the serverless
+    // function limit; without this the whole batch's summaries would be lost
+    // and the next call would redo them from scratch. The report is already
+    // resumable (pending = clusters without summaryText/consolidateError),
+    // so a partial save is all that is needed to make progress durable.
+    report.consolidateDone = report.clusters.filter(c => c.summaryText || c.consolidateError).length;
+    await saveReport(report);
   }
 
   report.consolidateDone = report.clusters.filter(c => c.summaryText || c.consolidateError).length;
