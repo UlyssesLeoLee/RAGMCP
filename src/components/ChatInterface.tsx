@@ -97,7 +97,8 @@ export function ChatInterface() {
       if (data.success) {
         setMessages(prev => [...prev, { role: 'assistant', content: data.data.content }])
       } else {
-        setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${data.error}` }])
+        const hint = typeof data.hint === 'string' ? `\n\n提示: ${data.hint}` : ''
+        setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${data.error}${hint}` }])
       }
     } catch {
       setMessages(prev => [...prev, { role: 'assistant', content: 'Failed to get response. Please try again.' }])

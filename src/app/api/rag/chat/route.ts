@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { RAGService } from '@/lib/rag/service';
 import { requireOwner, safeIssues } from '@/lib/api-auth';
 import { normalizeProvider } from '@/lib/config';
+import { ProviderCallError } from '@/lib/providers/ai';
+import { describeProviderError, logProviderError } from '@/lib/providers/errors';
 import { z } from 'zod';
 
 const ChatSchema = z.object({
@@ -93,10 +95,16 @@ export async function POST(request: NextRequest) {
             controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             controller.close();
           } catch (error) {
-            // Never log the raw SDK error: upstream 401 messages can embed
-            // parts of the caller's API key.
-            console.error('Chat stream error:', error instanceof Error ? error.name : 'unknown');
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: 'Internal server error' })}\n\n`));
+            // Surface the redacted upstream reason (never the raw SDK error:
+            // 401 bodies can embed parts of the caller's API key).
+            if (error instanceof ProviderCallError) {
+              const info = describeProviderError(error.cause, error.provider);
+              logProviderError(error.cause, error.provider, 'stream');
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: info.message, hint: info.hint })}\n\n`));
+            } else {
+              console.error('Chat stream error:', error instanceof Error ? error.name : 'unknown');
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: 'Internal server error' })}\n\n`));
+            }
             controller.close();
           }
         },
@@ -121,6 +129,17 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, data: { content: response } });
   } catch (error) {
+    // Provider-side failure (rejected key, region mismatch, bad model, rate
+    // limit, timeout): return the redacted upstream reason + a concrete next
+    // step, with 502 so it is distinguishable from our own 500s.
+    if (error instanceof ProviderCallError) {
+      const info = describeProviderError(error.cause, error.provider);
+      logProviderError(error.cause, error.provider, 'chat');
+      return NextResponse.json(
+        { success: false, error: info.message, hint: info.hint },
+        { status: info.status }
+      );
+    }
     console.error('Chat error:', error instanceof Error ? error.name : 'unknown');
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
