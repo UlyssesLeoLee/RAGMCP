@@ -23,6 +23,10 @@ curl -X POST "$RAG/rag/ingest" -H "Authorization: Bearer $TOKEN" -H "Content-Typ
 curl -X POST "$RAG/rag/search" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"query":"部署","topK":5}'
 
+# 任务记忆召回（agent 用：多面查询+融合+token预算；可选 jev 参数启用分类收窄）
+curl -X POST "$RAG/rag/recall" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"task":"部署到 Vercel 的注意事项","tokenBudget":2000}'
+
 # 带记忆的问答（需要你所选平台自己的 key，服务端不存）
 curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"query":"总结我的记忆","credentials":{"provider":"openai","apiKey":"<你的平台KEY>"}}'
@@ -51,6 +55,7 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 用 owner Google 账号登录首页，四个标签页：
 
 - **对话**：选 provider，点右上「⚙ Set key」粘贴该平台 key（只存当前标签页，随请求发送）。
+  「🧭 Jev」开关（**默认关**）启用 TypeSafe Jev 判定层：提问先做**分类收窄**（来源/摘要偏好/时近性；低置信不收窄、收窄落空自动回退重搜），召回结果再做**证据把关**；证据不足直接回答「记忆库中没有」而**不调用生成模型**。需填 TypeSafe key（api.typesafe.ai 申请，只存当前标签页）。每条回答下方显示 Jev 决策轨迹。启用时提问与候选记忆正文会发给 api.typesafe.ai（发送前自动脱敏）。详见 api-reference §11。
 - **记忆库**：一览（分页 + 来源过滤）、语义查询；每条记忆可**编辑**（保存时自动脱敏、重新切分，身份不变）和**删除**。
 - **自动导入**：每来源的自动导入开关（**默认全关**）、调度、同步区间、提示词采集开关、水位线统计。
 - **接入管理**：MCP 端点、两种凭证说明、已授权 OAuth 客户端列表 + 一键吊销、采集 token 签发/吊销。

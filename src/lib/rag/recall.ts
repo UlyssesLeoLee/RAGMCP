@@ -1,6 +1,7 @@
 import { createVectorStore, buildSearchFilter, SearchResult } from '@/lib/vector/store';
 import { estimateTokens } from '@/lib/transfer/identity';
 import { getRedis } from '@/lib/redis';
+import { classifyQueryForRetrieval, JEV_RECENCY_DAYS } from '@/lib/rag/jev-classify';
 
 /**
  * G8 — Agent memory recall (design v4.1 §15).
@@ -28,6 +29,17 @@ export interface RecallOptions {
   timeRange?: { from?: number | null; to?: number | null };
   /** Default true: drop originals when their compaction summary is present. */
   preferSummaries?: boolean;
+  /**
+   * Opt-in Jev pre-retrieval classification (design v5 §17 J1/P7b).
+   * Absent => behavior is byte-identical to the pre-Jev pipeline (H6).
+   * The key is used for this call only; never stored or logged.
+   */
+  jev?: {
+    apiKey: string;
+    model?: string;
+    /** Owner-registered sources beyond the fixed taxonomy (ids, not content). */
+    extraSources?: string[];
+  };
 }
 
 export interface RecallResultItem {
@@ -54,6 +66,18 @@ export interface RecallResult {
   tokenBudget: number;
   /** True when every route came back empty after minScore filtering (A1). */
   empty: boolean;
+  /**
+   * J1 classification audit (present only when `jev` was requested).
+   * `decisions` is the human-readable trail for UI/trace; the H8 fallback is
+   * recorded in `retriedWithoutNarrowing`.
+   */
+  jev?: {
+    status: 'applied' | 'no-narrowing' | 'skipped';
+    reason?: string;
+    decisions: string[];
+    model?: string;
+    retriedWithoutNarrowing?: boolean;
+  };
 }
 
 const DEFAULT_BUDGET = 1500;
@@ -213,25 +237,71 @@ export async function recallMemories(options: RecallOptions): Promise<RecallResu
 
   const store = createVectorStore();
   // A3: source + time bounds pushed into the native Upstash filter.
-  const filter = buildSearchFilter({
+  const baseFilter = buildSearchFilter({
     source: options.source,
     tsFromGte: options.timeRange?.from ?? null,
     tsToLte: options.timeRange?.to ?? null,
   });
 
+  // J1 (design v5 §17, P7b): opt-in pre-retrieval classification. Without
+  // options.jev this block never runs and the pipeline is unchanged (H6).
+  let filter = baseFilter;
+  let effectivePreferSummaries = preferSummaries;
+  let narrowed = false;
+  let jevAudit: RecallResult['jev'];
+  if (options.jev?.apiKey) {
+    const j1 = await classifyQueryForRetrieval({
+      query: task,
+      facets,
+      apiKey: options.jev.apiKey,
+      extraSources: options.jev.extraSources,
+      model: options.jev.model,
+    });
+    if (j1.status !== 'skipped' && j1.narrowing) {
+      const n = j1.narrowing;
+      // Caller-explicit source/timeRange always wins over J1's narrowing.
+      const src = options.source ?? n.source;
+      const recencyFrom = n.recency && options.timeRange?.from == null
+        ? now - JEV_RECENCY_DAYS * 86_400_000
+        : null;
+      filter = buildSearchFilter({
+        source: src,
+        tsFromGte: recencyFrom ?? options.timeRange?.from ?? null,
+        tsToLte: options.timeRange?.to ?? null,
+      });
+      if (n.preferSummaries !== undefined) effectivePreferSummaries = n.preferSummaries;
+      narrowed = filter !== baseFilter;
+      jevAudit = { status: j1.status, decisions: n.decisions, model: n.model };
+    } else {
+      jevAudit = { status: 'skipped', reason: j1.status === 'skipped' ? j1.reason : undefined, decisions: [] };
+    }
+  }
+
   // 1. Fan-out (task + facets), executed in parallel (≤6 queries).
   const queries = [task, ...facets].filter(q => q.length > 0);
-  const routes = await Promise.all(
+  let routes = await Promise.all(
     queries.map(q => runRoute(store, q, topK, minScore, filter))
   );
 
-  const compactionMap = preferSummaries
+  // H8 second insurance: narrowing that empties the candidate set is retried
+  // ONCE without any J1 narrowing. A misclassification must never be able to
+  // hide the one relevant memory (§17.6).
+  if (narrowed && routes.every(r => r.size === 0)) {
+    filter = baseFilter;
+    effectivePreferSummaries = preferSummaries;
+    routes = await Promise.all(
+      queries.map(q => runRoute(store, q, topK, minScore, baseFilter))
+    );
+    if (jevAudit) jevAudit.retriedWithoutNarrowing = true;
+  }
+
+  const compactionMap = effectivePreferSummaries
     ? await loadCompactionMapForRoutes(routes)
     : new Map<string, string>();
   const { items, lines, usedTokens, omittedCount } = assembleRecall(routes, {
     task,
     budget,
-    preferSummaries,
+    preferSummaries: effectivePreferSummaries,
     now,
     compactionMap,
   });
@@ -247,7 +317,7 @@ export async function recallMemories(options: RecallOptions): Promise<RecallResu
       text += `\n[${omittedCount} more available via search_memories; budget exhausted at ${usedTokens} tokens]`;
     }
   }
-  return { text, results: items, omittedCount, usedTokens, tokenBudget: budget, empty: items.length === 0 };
+  return { text, results: items, omittedCount, usedTokens, tokenBudget: budget, empty: items.length === 0, jev: jevAudit };
 }
 
 /** Route type exposed for tests: docKey -> {doc, rrf}. */
