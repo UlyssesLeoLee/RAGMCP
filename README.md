@@ -544,7 +544,13 @@ curl -X POST "$RAG/rag/chat" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 
 ## Web UI
 
-Sign in at the site root with the owner Google account. The provider dropdown offers OpenAI, Anthropic, Google, MiniMax, and Nous / Hermes. Before chatting, click **⚙ Set key**, choose a provider, and paste that provider's API key — it is kept in `sessionStorage` (this browser tab only) and sent with each chat request. Ingest, search and memory browsing need no key.
+用 owner Google 账号登录首页，三个标签页：
+
+- **对话**：provider 下拉（OpenAI / Anthropic / Google / MiniMax / Nous(Hermes)）；先点 **⚙ Set key** 粘贴该平台的 key（只存当前标签页 sessionStorage，随每次请求发送）。存/搜/浏览记忆都不需要 key。
+- **记忆库**：一览（分页 + 来源前缀过滤 + 总数）、语义查询（top20 + 相关度）；每条记忆可**编辑**（弹窗展示重组后的原文，保存时自动脱敏、重新切分重建向量，documentId/source/ts 等身份保持不变）和**删除**（确认弹窗，按文档删全部分块）。
+- **自动导入**：每来源的自动导入总开关（**默认全关**）、调度配置（每天定点 / 小时间隔）、同步区间模式与滚动天数、提示词采集开关、水位线与采集统计、到期标记；可添加新来源（添加后自动导入保持关闭）。
+
+编辑接口 `GET/PUT /api/rag/memories/document`（owner REST/UI 专用，不经 MCP）：PUT 以任一 chunk 的 vectorId 定位整个文档，`{vectorId, content}` 即可改写内容。
 
 ## Environment Variables Reference
 
@@ -592,7 +598,8 @@ src/
 │   │       ├── ingest/route.ts           # Document ingestion (owner auth)
 │   │       ├── search/route.ts           # Vector search (owner auth)
 │   │       ├── chat/route.ts             # RAG chat + SSE (owner auth + caller AI key)
-│   │       ├── memories/route.ts         # Memory library: GET browse / POST search
+│   │       ├── memories/route.ts         # Memory library: GET browse / POST search / DELETE
+│   │       ├── memories/document/route.ts # GET/PUT single memory doc (edit in place)
 │   │       ├── recall/route.ts           # Agent recall (fan-out + RRF + budget)
 │   │       ├── providers/route.ts        # Static provider/model listing
 │   │       ├── transfers/route.ts        # Bulk transfer (owner + scoped capture token)
@@ -608,10 +615,12 @@ src/
 │   │   ├── authorize/ token/ register/ revoke/
 │   ├── .well-known/                      # OAuth AS + protected-resource metadata
 │   ├── auth/signin/ auth/error/          # Sign-in + error pages
-│   ├── page.tsx                          # Main chat interface
+│   ├── page.tsx                          # Tabbed UI: chat / memories / auto-import
 │   └── layout.tsx                        # Root layout with SessionProvider
 ├── components/
-│   └── ChatInterface.tsx                 # Chat UI with per-tab AI key input
+│   ├── ChatInterface.tsx                 # Chat UI with per-tab AI key input
+│   ├── MemoryLibrary.tsx                 # Browse/search/edit/delete memories UI
+│   └── TransferPanel.tsx                 # Auto-import toggle + schedule config UI
 └── lib/
     ├── auth.ts                           # NextAuth config (owner-only, PKCE cookie 1h)
     ├── api-auth.ts                       # requireOwner gate (Bearer + session)
