@@ -32,6 +32,15 @@ export async function GET() {
       minimax: {
         default: config.ai.minimax.chatModel,
         chat: ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+        protocol: config.ai.minimax.protocol,
+        baseUrl: config.ai.minimax.baseUrl,
+        effort: config.ai.minimax.effort,
+        note:
+          config.ai.minimax.protocol === 'anthropic'
+            ? 'China platform (platform.minimax.cn) Anthropic-compatible endpoint; auth via x-api-key; ONLY MiniMax-M3.1-Flash / MiniMax-M3; thinking is forced on for M3.1-Flash and thinking tokens count toward max_tokens (server floors it at ' +
+              config.ai.minimax.maxTokensFloor +
+              '). Set MINIMAX_PROTOCOL=openai + MINIMAX_BASE_URL for the international OpenAI-compatible endpoint (www.minimax.io keys).'
+            : 'International platform (www.minimax.io) OpenAI-compatible endpoint. Set MINIMAX_PROTOCOL=anthropic to use the China platform instead.',
       },
       nous: {
         default: config.ai.nous.chatModel,
@@ -48,7 +57,7 @@ export async function GET() {
     notes: {
       embeddings:
         'Handled by the Upstash Vector index (built-in BAAI/bge-m3 model). Ingest, search and memory browsing require no AI API key.',
-      chat: 'Chat requires caller-supplied credentials: { "credentials": { "provider": "...", "apiKey": "***", "model": "optional-override" } }.',
+      chat: 'Chat requires caller-supplied credentials: { "credentials": { "provider": "...", "apiKey": "<YOUR_API_KEY>", "model": "optional-override" } }.',
       memories:
         'GET /api/rag/memories?limit=20&cursor=&prefix= browses the memory library; POST /api/rag/memories { query } searches it semantically. Neither needs an AI key.',
     },
