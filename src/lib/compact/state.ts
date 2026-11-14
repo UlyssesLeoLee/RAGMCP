@@ -129,6 +129,7 @@ function lockKey(sourceId: string) { return `ragmcp:compact:lock:${sourceId}`; }
 function mapKey(sourceId: string) { return `ragmcp:compact:map:${sourceId}`; }
 function revKey(sourceId: string, summaryId: string) { return `ragmcp:compact:rev:${sourceId}:${summaryId}`; }
 function tombstoneKey(sourceId: string) { return `ragmcp:compact:tombstone:${sourceId}`; }
+function editedKey(sourceId: string) { return `ragmcp:compact:edited:${sourceId}`; }
 function archiveKey(reportId: string, page: number) { return `ragmcp:compact:archive:${reportId}:${page}`; }
 function runsKey(sourceId: string) { return `ragmcp:compact-runs:${sourceId}`; }
 
@@ -244,6 +245,7 @@ export async function wipeSourceCompactionState(sourceId: string): Promise<void>
   const redis = client();
   await redis.del(mapKey(sourceId));
   await redis.del(tombstoneKey(sourceId));
+  await redis.del(editedKey(sourceId));
   await redis.del(lockKey(sourceId));
   // rev + report + archive keys are patterned: scan and delete.
   for (const pattern of [
@@ -294,6 +296,30 @@ export async function tombstoneHas(sourceId: string, docIds: string[]): Promise<
 export async function tombstoneRemove(sourceId: string, docIds: string[]): Promise<void> {
   if (docIds.length === 0) return;
   await client().srem(tombstoneKey(sourceId), ...docIds);
+}
+
+// ---- Owner-edited documents (Opus v4.2 M1) ----
+// A user edit is authoritative: the next transfer of the ORIGINAL item must
+// not silently overwrite it (which the reupsert path would do when the edit
+// shortened the doc). Same KV pattern as tombstones; restore:true bypasses.
+
+export async function editedAdd(sourceId: string, docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  await client().sadd(editedKey(sourceId), docIds[0], ...docIds.slice(1));
+}
+
+export async function editedHas(sourceId: string, docIds: string[]): Promise<Set<string>> {
+  const hit = new Set<string>();
+  if (docIds.length === 0) return hit;
+  const vals = (await client().smismember(editedKey(sourceId), docIds)) as unknown as Array<0 | 1>;
+  if (!Array.isArray(vals)) return hit;
+  vals.forEach((v, i) => { if (v === 1) hit.add(docIds[i]); });
+  return hit;
+}
+
+export async function editedRemove(sourceId: string, docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  await client().srem(editedKey(sourceId), ...docIds);
 }
 
 // ---- C5 paginated archive ----
