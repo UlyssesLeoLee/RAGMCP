@@ -24,6 +24,18 @@ const RecallSchema = z.object({
     })
     .optional(),
   preferSummaries: z.boolean().optional(),
+  /**
+   * Opt-in Jev pre-retrieval classification (design v5 §17 J1). The API key
+   * is caller-supplied, used for this request only, never stored or echoed
+   * (safeIssues strips submitted values on validation errors).
+   */
+  jev: z
+    .object({
+      apiKey: z.string().min(8),
+      model: z.string().min(1).max(100).optional(),
+      extraSources: z.array(z.string().regex(SOURCE_ID_RE)).max(20).optional(),
+    })
+    .optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -60,6 +72,7 @@ export async function POST(request: NextRequest) {
       source: d.source,
       timeRange: { from, to },
       preferSummaries: d.preferSummaries,
+      jev: d.jev,
     });
 
     return NextResponse.json({ success: true, data: result });
