@@ -1,10 +1,22 @@
 'use client'
 
+import { useState } from 'react'
 import { ChatInterface } from '@/components/ChatInterface'
+import { MemoryLibrary } from '@/components/MemoryLibrary'
+import { TransferPanel } from '@/components/TransferPanel'
 import { useSession, signIn, signOut } from 'next-auth/react'
+
+type Tab = 'chat' | 'memories' | 'transfers'
+
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'chat', label: '对话' },
+  { id: 'memories', label: '记忆库' },
+  { id: 'transfers', label: '自动导入' },
+]
 
 export default function Home() {
   const { data: session, status } = useSession()
+  const [tab, setTab] = useState<Tab>('chat')
 
   if (status === 'loading') {
     return (
@@ -77,7 +89,24 @@ export default function Home() {
                 Sign out
               </button>
             </div>
-            <ChatInterface />
+            <div className="mb-4 flex gap-1 border-b border-gray-200">
+              {TABS.map(t => (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                    tab === t.id
+                      ? 'border-blue-600 text-blue-600'
+                      : 'border-transparent text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {tab === 'chat' && <ChatInterface />}
+            {tab === 'memories' && <MemoryLibrary />}
+            {tab === 'transfers' && <TransferPanel />}
           </>
         )}
       </div>
