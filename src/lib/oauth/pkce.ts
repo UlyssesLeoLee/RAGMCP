@@ -62,9 +62,45 @@ export async function verifyAccessToken(token: string): Promise<VerifiedToken | 
   };
 }
 
-/** redirect_uri must exactly equal one of the registered values (§4.2). */
+/** Loopback hosts are equivalent for native apps (RFC 8252 §8.3). */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function isLoopbackHttp(u: URL): boolean {
+  return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname);
+}
+
+/**
+ * redirect_uri validation (design §4.2 + RFC 8252 §7.3/§8.3).
+ *
+ * - https / non-loopback: EXACT string match (OAuth 2.1).
+ * - http loopback (native CLI clients like Codex): host normalized across
+ *   localhost/127.0.0.1/[::1], PORT IGNORED (the OS assigns an ephemeral
+ *   port per login), path must match exactly. Codex is known to register
+ *   http://127.0.0.1:P/callback/<id> via DCR but send
+ *   http://localhost:P/callback/<id> at /authorize (openai/codex#31038) —
+ *   strict exact matching breaks every such native client.
+ */
 export function redirectUriAllowed(redirectUri: string, registered: string[]): boolean {
-  return registered.some(r => r === redirectUri);
+  if (registered.some(r => r === redirectUri)) return true;
+
+  let candidate: URL;
+  try {
+    candidate = new URL(redirectUri);
+  } catch {
+    return false;
+  }
+  if (!isLoopbackHttp(candidate)) return false;
+
+  return registered.some(r => {
+    let reg: URL;
+    try {
+      reg = new URL(r);
+    } catch {
+      return false;
+    }
+    if (!isLoopbackHttp(reg)) return false;
+    return reg.pathname === candidate.pathname && reg.search === candidate.search;
+  });
 }
 
 /** Only https redirect URIs (localhost http allowed for local CLI clients). */
