@@ -4,6 +4,8 @@ import { phaseAnalyze, phaseConsolidate, phaseApply, phasePrune, CompactError } 
 import { listCompactionRuns } from '@/lib/compact/state';
 import { SOURCE_ID_RE } from '@/lib/transfer/identity';
 import { normalizeProvider } from '@/lib/config';
+import { ProviderCallError } from '@/lib/providers/ai';
+import { describeProviderError, logProviderError } from '@/lib/providers/errors';
 import { z } from 'zod';
 
 /**
@@ -143,6 +145,11 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(JSON.parse(error.message), { status: 400 });
       }
       return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+    }
+    if (error instanceof ProviderCallError) {
+      const info = describeProviderError(error.cause, error.provider);
+      logProviderError(error.cause, error.provider, 'chat');
+      return NextResponse.json({ success: false, error: info.message, hint: info.hint }, { status: info.status });
     }
     console.error('Compact error:', error instanceof Error ? error.name : 'unknown');
     return NextResponse.json({ success: false, error: 'Internal server error' }, { status: 500 });

@@ -2,7 +2,8 @@ import { createVectorStore, buildSearchFilter, UpstashVectorStore } from '@/lib/
 import { reassembleOriginal } from '@/lib/utils/chunking';
 import { computeDedupKey, isValidSourceId } from '@/lib/transfer/identity';
 import { executeTransfer } from '@/lib/transfer/executor';
-import { createAIProvider, AIProviderInterface } from '@/lib/providers/ai';
+import { createAIProvider, AIProviderInterface, ProviderCallError } from '@/lib/providers/ai';
+import { describeProviderError } from '@/lib/providers/errors';
 import { AIProvider } from '@/lib/config';
 import {
   CompactionReport, ReportPhase,
@@ -301,8 +302,15 @@ export async function phaseConsolidate(input: {
         cluster.summaryText = text.length > maxChars * 2 ? text.slice(0, maxChars * 2) : text;
       }
     } catch (err) {
-      // Never embed raw error text (may contain content); name only.
-      cluster.consolidateError = err instanceof Error ? err.name : 'unknown';
+      // Provider failures: store the redacted, length-capped mapped reason
+      // (owner-only report, safe; secrets already redacted). Anything else
+      // keeps the old name-only behavior.
+      if (err instanceof ProviderCallError) {
+        const info = describeProviderError(err.cause, err.provider);
+        cluster.consolidateError = info.message.slice(0, 200);
+      } else {
+        cluster.consolidateError = err instanceof Error ? err.name : 'unknown';
+      }
     }
     done += 1;
   }
