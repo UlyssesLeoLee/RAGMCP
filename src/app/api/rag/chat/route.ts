@@ -39,6 +39,14 @@ const ChatSchema = z.object({
   }).optional(),
 });
 
+/**
+ * Reasoning models (MiniMax M3.1-Flash has thinking forced ON) can take tens
+ * of seconds for a non-streaming completion, which would exceed Vercel's ~10s
+ * default and abort mid-answer. Raise to 60s (Hobby plan maximum).
+ * Streaming responses are unaffected — they start emitting immediately.
+ */
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
   const gate = await requireOwner(request);
   if (!gate.ok) {

@@ -1,6 +1,7 @@
 import { config, AIProvider } from '@/lib/config';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
+import type { Messages as AnthropicMessages } from '@anthropic-ai/sdk/resources/messages';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 /**
@@ -179,6 +180,14 @@ interface AnthropicProtocolOptions {
   /** output_config.effort — MiniMax M3.1-Flash thinking depth. */
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /**
+   * Only send output_config.effort for models whose id contains one of these
+   * substrings. Undefined = send for all (real Anthropic ignores unknown
+   * fields is NOT assumed, so MiniMax sets this explicitly).
+   */
+  effortModels?: readonly string[];
+  /** Restrict callable models (fail fast with 400 instead of upstream error). */
+  allowedModels?: readonly string[];
+  /**
    * Extra/overriding default headers. Needed by MiniMax CN: Anthropic SDK 1.x
    * authenticates with `Authorization: Bearer` by default, but
    * api.minimax.cn/anthropic only accepts `x-api-key` (verified live: Bearer
@@ -202,6 +211,8 @@ class AnthropicProtocolProvider implements AIProviderInterface {
   private readonly providerName: AIProvider;
   private readonly maxTokensFloor: number;
   private readonly effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  private readonly effortModels?: readonly string[];
+  private readonly allowedModels?: readonly string[];
 
   constructor(opts: AnthropicProtocolOptions) {
     this.client = new Anthropic({
@@ -213,30 +224,51 @@ class AnthropicProtocolProvider implements AIProviderInterface {
     this.providerName = opts.providerName;
     this.maxTokensFloor = opts.maxTokensFloor ?? 0;
     this.effort = opts.effort;
+    this.effortModels = opts.effortModels;
+    this.allowedModels = opts.allowedModels;
   }
 
-  private params(options: ChatCompletionOptions, stream: boolean) {
+  private baseParams(options: ChatCompletionOptions): AnthropicMessages.MessageCreateParamsNonStreaming {
     const requested = options.maxTokens ?? config.app.maxTokens;
-    const p: Record<string, unknown> = {
-      model: options.model?.trim() || this.model,
+    const model = options.model?.trim() || this.model;
+    // The Anthropic-protocol endpoint may only serve a fixed model list
+    // (MiniMax CN: M3.1-Flash / M3). Fail fast with a mapped error instead of
+    // burning an upstream round-trip (Opus review of 57c310c).
+    if (this.allowedModels && this.allowedModels.length > 0 && !this.allowedModels.includes(model)) {
+      throw new ProviderCallError(
+        this.providerName,
+        Object.assign(new Error(`model not supported by this endpoint: ${model}`), {
+          status: 400,
+          error: { message: `model '${model}' is not supported by this endpoint; supported: ${this.allowedModels.join(', ')}` },
+        })
+      );
+    }
+    const system = options.messages.find(m => m.role === 'system')?.content;
+    const p: AnthropicMessages.MessageCreateParamsNonStreaming = {
+      model,
       messages: options.messages
         .filter(m => m.role !== 'system')
         .map(m => ({ role: m.role, content: m.content })),
-      system: options.messages.find(m => m.role === 'system')?.content,
+      ...(system !== undefined ? { system } : {}),
       // Thinking models (MiniMax M3.1-Flash) count thinking tokens against
       // max_tokens; floor it so a normal answer is never truncated to empty.
       max_tokens: Math.max(requested, this.maxTokensFloor),
-      stream,
+      // output_config.effort: only sent where the endpoint documents it AND
+      // only for models the vendor says accept it (M3.1-Flash family; M3's
+      // acceptance is undocumented — Opus review of 57c310c).
+      ...(this.effort && (!this.effortModels || this.effortModels.some(pat => model.includes(pat)))
+        ? { output_config: { effort: this.effort } }
+        : {}),
     };
-    if (this.effort) p.output_config = { effort: this.effort };
-    return p as never;
+    return { ...p, stream: false };
   }
 
   async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
     let response;
     try {
-      response = await this.client.messages.create(this.params(options, false));
+      response = await this.client.messages.create(this.baseParams(options));
     } catch (err) {
+      if (err instanceof ProviderCallError) throw err;
       throw new ProviderCallError(this.providerName, err);
     }
     return {
@@ -253,7 +285,7 @@ class AnthropicProtocolProvider implements AIProviderInterface {
 
   async *chatStream(options: ChatCompletionOptions): AsyncIterable<string> {
     try {
-      const stream = this.client.messages.stream(this.params(options, true));
+      const stream = this.client.messages.stream(this.baseParams(options));
       for await (const event of stream) {
         // Only text deltas; thinking_delta blocks are intentionally skipped.
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
@@ -334,8 +366,14 @@ class MiniMaxAnthropicProvider extends AnthropicProtocolProvider {
       model,
       maxTokensFloor: config.ai.minimax.maxTokensFloor,
       effort: config.ai.minimax.effort,
+      // Documented for M3.1-Flash only; M3 acceptance unverified — don't send
+      // it there (Opus review of 57c310c).
+      effortModels: ['Flash'] as const,
+      allowedModels: config.ai.minimax.anthropicCompatModels,
       // api.minimax.cn requires x-api-key auth; suppress the SDK's default
       // Authorization: Bearer header (setting a header to null removes it).
+      // NOTE: relies on SDK 1.5 header-merge order (defaultHeaders after
+      // authHeaders); package.json pins ~1.5.0 and the wire test guards it.
       defaultHeaders: { 'x-api-key': apiKey, authorization: null },
     });
   }
